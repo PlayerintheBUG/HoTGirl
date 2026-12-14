@@ -40,15 +40,15 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        prefs = getSharedPreferences("hotgirl", Context.MODE_PRIVATE)
+        prefs = getSharedPreferences(HeadTrackerService.PREFS, Context.MODE_PRIVATE)
         val hostEdit = findViewById<EditText>(R.id.host)
         val portEdit = findViewById<EditText>(R.id.port)
         status = findViewById(R.id.status)
         val start = findViewById<Button>(R.id.start)
         val stop = findViewById<Button>(R.id.stop)
 
-        hostEdit.setText(prefs.getString("host", ""))
-        portEdit.setText(prefs.getInt("port", HeadTrackerService.DEFAULT_PORT).toString())
+        hostEdit.setText(prefs.getString(HeadTrackerService.PREF_HOST, ""))
+        portEdit.setText(prefs.getInt(HeadTrackerService.PREF_PORT, HeadTrackerService.DEFAULT_PORT).toString())
 
         start.setOnClickListener {
             val host = hostEdit.text.toString().trim()
@@ -64,7 +64,10 @@ class MainActivity : AppCompatActivity() {
                     this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1
                 )
             }
-            prefs.edit().putString("host", host).putInt("port", port).apply()
+            prefs.edit()
+                .putString(HeadTrackerService.PREF_HOST, host)
+                .putInt(HeadTrackerService.PREF_PORT, port)
+                .apply()
             try {
                 HeadTrackerService.start(this, host, port)
                 status.text = getString(R.string.status_running)

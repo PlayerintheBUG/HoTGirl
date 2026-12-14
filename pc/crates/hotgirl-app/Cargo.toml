@@ -10,6 +10,7 @@ hotgirl-protocol = { path = "../hotgirl-protocol" }
 hotgirl-core = { path = "../hotgirl-core" }
 eframe.workspace = true
 egui.workspace = true
+nalgebra.workspace = true
 
 [[bin]]
 name = "hotgirl-app"
