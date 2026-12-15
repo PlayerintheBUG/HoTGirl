@@ -111,4 +111,23 @@ Quando il punto azzurro si è spostato (deriva dello yaw, montaggio scivolato), 
 `A`, punta l'adesivo e premi Spazio: la correzione si applica senza rifare la
 calibrazione. «Ricentra» nella finestra principale invece invalida la calibrazione.
 
+## Mouse con la testa (KDE Plasma, Wayland)
+
+L'app crea un mouse virtuale assoluto con uinput: su Plasma 6.8 il suo campo copre
+l'intero desktop in pixel logici, quindi non serve nessun dialogo del portal. Serve
+che l'utente sia nel gruppo `input` (per `/dev/uinput` e per leggere i tasti globali).
+I monitor si leggono da `kscreen-doctor -o`.
+
+1. Scegli **Monitor da calibrare**, sposta la finestra su quel monitor e calibra.
+   Il primo monitor fa da ricentra; gli altri si calibrano nello stesso riferimento,
+   senza ricentra. Una calibrazione riuscita viene usata subito dal mouse.
+2. Registra l'adesivo (`S`) dopo la prima calibrazione.
+3. **Ctrl+Alt+Spazio** o **Pausa** accende e spegne il mouse con la testa, da qualunque
+   finestra. **Ctrl+Alt+A**: punta l'adesivo e resta fermo un secondo per riancorare.
+4. Con «pausa quando usi il mouse» il mouse vero ha la precedenza: la testa riprende
+   il controllo quando giri la testa di più di 4°. I clic si fanno col mouse vero.
+
+Ricentra, il cambio di montaggio e «Dimentica telefono» cancellano le calibrazioni.
+Le calibrazioni non vengono salvate alla chiusura dell'app.
+
 diventano errore (circa 1 cm sullo schermo per 1 cm di spostamento).

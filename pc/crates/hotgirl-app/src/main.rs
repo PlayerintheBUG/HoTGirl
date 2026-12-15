@@ -6,6 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod calibration;
+mod pointer;
 
 use hotgirl_core::{ClockSync, ForwardAxis, HeadFrame, Pose, SampleBuffer};
 use hotgirl_protocol::{OpentrackPose, Packet, Ping, OPENTRACK_PACKET_LEN, PING_PAYLOAD_LEN};
@@ -56,7 +57,8 @@ fn main() -> eframe::Result {
     };
 
     let epoch = Instant::now();
-    let state = Arc::new(AppState::new(recorder));
+    let state = Arc::new(AppState::new(recorder, epoch));
+    pointer::start(Arc::clone(&state));
 
     let rx_state = Arc::clone(&state);
     let rx_socket = Arc::clone(&socket);
@@ -71,7 +73,7 @@ fn main() -> eframe::Result {
 
     let ui_state = Arc::clone(&state);
     let mut options = eframe::NativeOptions::default();
-    options.viewport.inner_size = Some((620.0, 480.0).into());
+    options.viewport.inner_size = Some((720.0, 640.0).into());
     let result = eframe::run_native(
         "HoTGirl",
         options,
@@ -106,10 +108,15 @@ pub struct AppState {
     pub opentrack_enabled: AtomicBool,
     pub opentrack_addr: Mutex<String>,
     pub recorder: Mutex<Option<Recorder>>,
+    /// Start of the program, the time base of `stats.last_sample_ms`.
+    pub epoch: Instant,
+    /// Head-controlled mouse: calibrated monitors and re-anchoring.
+    pub pointer: Mutex<pointer::PointerState>,
+    pub pointer_flags: pointer::PointerFlags,
 }
 
 impl AppState {
-    fn new(recorder: Option<Recorder>) -> Self {
+    fn new(recorder: Option<Recorder>, epoch: Instant) -> Self {
         Self {
             clock_sync: Mutex::new(ClockSync::new()),
             buffer: Mutex::new(SampleBuffer::new(4096)),
@@ -121,7 +128,17 @@ impl AppState {
             opentrack_enabled: AtomicBool::new(false),
             opentrack_addr: Mutex::new("127.0.0.1:4242".to_string()),
             recorder: Mutex::new(recorder),
+            epoch,
+            pointer: Mutex::new(pointer::PointerState::default()),
+            pointer_flags: pointer::PointerFlags::default(),
         }
+    }
+
+    /// Recenters the head frame. Every calibration was made in the old
+    /// frame, so they are all forgotten.
+    pub fn recenter(&self) {
+        self.head.lock().unwrap().recenter();
+        self.pointer.lock().unwrap().clear_calibrations();
     }
 
     /// Forgets the paired phone and everything learned from it.
@@ -129,10 +146,10 @@ impl AppState {
         *self.phone_addr.lock().unwrap() = None;
         *self.clock_sync.lock().unwrap() = ClockSync::new();
         self.buffer.lock().unwrap().clear();
-        self.head.lock().unwrap().recenter();
+        self.recenter();
     }
 
-    fn is_stale(&self, epoch: &Instant) -> bool {
+    pub fn is_stale(&self, epoch: &Instant) -> bool {
         let last = self.stats.last_sample_ms.load(Ordering::Relaxed);
         last == 0 || epoch.elapsed().as_millis() as u64 > last + STALE_AFTER.as_millis() as u64
     }
@@ -202,43 +219,122 @@ impl eframe::App for App {
                     });
                 if selected != current {
                     state.head.lock().unwrap().set_forward(selected);
+                    state.pointer.lock().unwrap().clear_calibrations();
                 }
                 if ui.button("Ricentra").clicked() {
-                    state.head.lock().unwrap().recenter();
+                    state.recenter();
                 }
             });
 
-            ui.horizontal(|ui| {
-                ui.label("Monitor (pollici):");
-                ui.add(
-                    egui::DragValue::new(&mut self.calibration.diagonal_in)
-                        .range(10.0..=60.0)
-                        .speed(0.5),
-                );
-                ui.checkbox(&mut self.calibration.dense_grid, "griglia 4×4 (17 punti)");
-                if ui.button("Calibrazione a schermo intero").clicked() {
-                    self.calibration.start(ctx);
+            ui.separator();
+            ui.strong("Calibrazione e mouse");
+            {
+                let ps = state.pointer.lock().unwrap();
+                let monitors = ps.monitors.clone();
+                drop(ps);
+                if monitors.is_empty() {
+                    ui.colored_label(
+                        egui::Color32::YELLOW,
+                        "Monitor non rilevati (serve kscreen-doctor): il mouse non può funzionare.",
+                    );
                 }
-            });
-            ui.horizontal(|ui| {
-                ui.label("Filtro anti-tremolio: minimo");
-                ui.add(
-                    egui::DragValue::new(&mut self.calibration.filter_params.min_cutoff)
-                        .range(0.05..=10.0)
-                        .speed(0.05)
-                        .suffix(" Hz"),
-                );
-                ui.label("beta");
-                ui.add(
-                    egui::DragValue::new(&mut self.calibration.filter_params.beta)
-                        .range(0.0..=0.2)
-                        .speed(0.001),
-                );
-            });
-            ui.weak("Prima sposta questa finestra sul monitor da calibrare. Non usare Ricentra dopo la calibrazione.");
+                ui.horizontal(|ui| {
+                    ui.label("Monitor da calibrare:");
+                    let sel = self.calibration.monitor.min(monitors.len().saturating_sub(1));
+                    let text = monitors
+                        .get(sel)
+                        .map_or("—".to_string(), |m| m.label(&monitors));
+                    egui::ComboBox::from_id_salt("monitor")
+                        .selected_text(text)
+                        .show_ui(ui, |ui| {
+                            for (i, m) in monitors.iter().enumerate() {
+                                ui.selectable_value(
+                                    &mut self.calibration.monitor,
+                                    i,
+                                    m.label(&monitors),
+                                );
+                            }
+                        });
+                    ui.label("pollici:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.calibration.diagonal_in)
+                            .range(10.0..=60.0)
+                            .speed(0.5),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.calibration.dense_grid, "griglia 4×4 (17 punti)");
+                    if ui.button("Calibrazione a schermo intero").clicked() {
+                        self.calibration.start(ctx, state);
+                    }
+                });
+                ui.weak("Prima sposta questa finestra sul monitor scelto. Ricentra e il cambio di montaggio cancellano le calibrazioni.");
+            }
+            {
+                let mut ps = state.pointer.lock().unwrap();
+                if ps.cals.is_empty() {
+                    ui.label("Monitor calibrati: nessuno");
+                } else {
+                    let list: Vec<String> = ps
+                        .cals
+                        .iter()
+                        .map(|c| {
+                            format!(
+                                "{} (modello {}, errore RMS {:.1}°)",
+                                c.monitor.name,
+                                c.calibration.model.label(),
+                                c.rms_deg
+                            )
+                        })
+                        .collect();
+                    ui.label(format!("Monitor calibrati: {}", list.join(", ")));
+                }
+                ui.label(if ps.anchor.is_some() {
+                    "Adesivo: registrato (Ctrl+Alt+A per riancorare)"
+                } else {
+                    "Adesivo: non registrato (S nella schermata di calibrazione)"
+                });
+                ui.horizontal(|ui| {
+                    let flags = &state.pointer_flags;
+                    let mut on = flags.enabled.load(Ordering::Acquire);
+                    if ui
+                        .checkbox(&mut on, "Mouse con la testa (Ctrl+Alt+Spazio o Pausa)")
+                        .changed()
+                    {
+                        flags.enabled.store(on, Ordering::Release);
+                    }
+                    ui.checkbox(&mut ps.pause_on_mouse, "pausa quando usi il mouse");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Filtro anti-tremolio: minimo");
+                    ui.add(
+                        egui::DragValue::new(&mut ps.filter_params.min_cutoff)
+                            .range(0.05..=10.0)
+                            .speed(0.05)
+                            .suffix(" Hz"),
+                    );
+                    ui.label("beta");
+                    ui.add(
+                        egui::DragValue::new(&mut ps.filter_params.beta)
+                            .range(0.0..=0.2)
+                            .speed(0.001),
+                    );
+                });
+                ui.label(format!("Mouse: {}", ps.status));
+                if !ps.last_message.is_empty() {
+                    ui.label(&ps.last_message);
+                }
+                let flags = &state.pointer_flags;
+                ui.weak(format!(
+                    "Tasti globali letti da {} tastiere, pausa da {} mouse",
+                    flags.keyboards.load(Ordering::Relaxed),
+                    flags.mice.load(Ordering::Relaxed)
+                ));
+            }
             if let Some(path) = &self.calibration.log_path {
                 ui.weak(format!("Registro calibrazione: {path}"));
             }
+            ui.separator();
 
             let pose = *state.pose.lock().unwrap();
             egui::Grid::new("pose").num_columns(2).show(ui, |ui| {

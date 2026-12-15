@@ -50,7 +50,7 @@ Un nucleo unico produce la posa della testa; da lì partono due uscite.
 
 ## 5. Cursore su Wayland / KDE Plasma
 
-Su Wayland non c'è un'API standard per posizionare il cursore in modo assoluto. Tool come ydotool sono relativi e distorti dall'accelerazione, e un dispositivo uinput assoluto mappa un solo output. Le strade valutate:
+Su Wayland non c'è un'API standard per posizionare il cursore in modo assoluto. Tool come ydotool sono relativi e distorti dall'accelerazione, e un dispositivo uinput assoluto mappa un solo output. **Verificato il 15/12/2026 su Plasma 6.8:** un dispositivo uinput assoluto (ABS_X/ABS_Y + BTN_LEFT) viene invece mappato 1:1 sull'intero desktop in pixel logici, su due monitor affiancati; l'app usa questa via. Le strade valutate:
 
 1. **Portal RemoteDesktop con `NotifyPointerMotionAbsolute` + ScreenCast** (uno stream per monitor, coordinate logiche relative allo stream). È la via più collaudata su Plasma 6; richiede il dialogo ScreenCast.
 2. **Portal RemoteDesktop + `ConnectToEIS` e libei** con dispositivo assoluto e regioni dei monitor: nessun secondo dialogo. Su KDE risulta meno verificata (un progetto la dichiara implementata ma non verificata su una sessione Plasma reale).

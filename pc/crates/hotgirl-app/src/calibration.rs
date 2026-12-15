@@ -14,11 +14,13 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use egui::{Align2, Color32, FontId, Key, Pos2, Rect, Stroke};
-use hotgirl_core::calib::{self, pose_rotation, CalPoint, Report};
+use hotgirl_core::calib::{self, CalPoint, Report};
 use hotgirl_core::filter::{OneEuro2, OneEuroParams};
+use hotgirl_core::rotation_to_pose;
 use hotgirl_core::Pose;
 use nalgebra::Rotation3;
 
+use crate::pointer::{Monitor, MonitorCal};
 use crate::AppState;
 
 /// Time between Space and the start of averaging, so the key press and the
@@ -74,7 +76,10 @@ pub struct CalibrationUi {
     pub diagonal_in: f64,
     /// 4×4 grid plus center (17 points) instead of 3×3.
     pub dense_grid: bool,
-    pub filter_params: OneEuroParams,
+    /// Index of the monitor to calibrate in the detected monitors.
+    pub monitor: usize,
+    /// The monitor being calibrated, fixed at start.
+    target_monitor: Option<Monitor>,
     phase: Phase,
     /// Phase to go back to after a re-anchoring.
     return_phase: Phase,
@@ -91,10 +96,6 @@ pub struct CalibrationUi {
     test_results: Vec<(f64, f64)>,
     /// (minutes since calibration, pixel error, angle error).
     drift_results: Vec<(f64, f64, f64)>,
-    /// Head rotation (with correction) while pointing at the sticker.
-    anchor: Option<Rotation3<f64>>,
-    /// Re-anchoring correction, applied on the left of the measured rotation.
-    correction: Rotation3<f64>,
     filter_enabled: bool,
     filter: OneEuro2,
     /// Pose version last fed to the filter, and the filtered point.
@@ -116,7 +117,8 @@ impl Default for CalibrationUi {
             active: false,
             diagonal_in: 27.0,
             dense_grid: false,
-            filter_params: OneEuroParams::default(),
+            monitor: 0,
+            target_monitor: None,
             phase: Phase::Points,
             return_phase: Phase::Result,
             grid: calib::grid_targets(1.0, 1.0),
@@ -130,8 +132,6 @@ impl Default for CalibrationUi {
             test_target: [0.5, 0.5],
             test_results: Vec::new(),
             drift_results: Vec::new(),
-            anchor: None,
-            correction: Rotation3::identity(),
             filter_enabled: true,
             filter: OneEuro2::new(OneEuroParams::default()),
             filtered: None,
@@ -145,8 +145,19 @@ impl Default for CalibrationUi {
 
 impl CalibrationUi {
     /// Enters full screen and starts a new calibration.
-    pub fn start(&mut self, ctx: &egui::Context) {
+    pub fn start(&mut self, ctx: &egui::Context, state: &AppState) {
         self.active = true;
+        self.target_monitor = state
+            .pointer
+            .lock()
+            .unwrap()
+            .monitors
+            .get(self.monitor)
+            .cloned();
+        state
+            .pointer_flags
+            .calibrating
+            .store(true, Ordering::Release);
         self.restart();
         if self.log.is_none() {
             let secs = SystemTime::now()
@@ -177,8 +188,6 @@ impl CalibrationUi {
         } else {
             calib::grid_targets(1.0, 1.0)
         };
-        self.anchor = None;
-        self.correction = Rotation3::identity();
         self.filter.reset();
         self.filtered = None;
         self.points.clear();
@@ -191,8 +200,12 @@ impl CalibrationUi {
         self.message.clear();
     }
 
-    fn stop(&mut self, ctx: &egui::Context) {
+    fn stop(&mut self, ctx: &egui::Context, state: &AppState) {
         self.active = false;
+        state
+            .pointer_flags
+            .calibrating
+            .store(false, Ordering::Release);
         self.capture = None;
         if let Some(w) = self.log.as_mut() {
             let _ = w.flush();
@@ -228,9 +241,9 @@ impl CalibrationUi {
         }
     }
 
-    /// Measured head rotation with the re-anchoring correction.
-    fn corrected(&self, pose: &Pose) -> Rotation3<f64> {
-        self.correction * pose_rotation(pose)
+    /// Measured head rotation with the shared re-anchoring correction.
+    fn corrected(state: &AppState, pose: &Pose) -> Rotation3<f64> {
+        state.pointer.lock().unwrap().corrected(pose)
     }
 
     /// Where the nose points now, corrected, raw and filtered.
@@ -238,7 +251,9 @@ impl CalibrationUi {
         let best = self.reports.first()?;
         let pose = *state.pose.lock().unwrap();
         let version = state.pose_version.load(Ordering::Acquire);
-        let raw = best.calibration.project_rot(&self.corrected(&pose))?;
+        let raw = best
+            .calibration
+            .project_rot(&Self::corrected(state, &pose))?;
         if !raw[0].is_finite() || !raw[1].is_finite() {
             return None;
         }
@@ -284,7 +299,7 @@ impl CalibrationUi {
 
         self.handle_keys(ctx, state, size);
         self.advance_capture(state, size);
-        self.filter.params = self.filter_params;
+        self.filter.params = state.pointer.lock().unwrap().filter_params;
         let live = if self.show_live && !stale {
             self.live_point(state)
         } else {
@@ -351,7 +366,8 @@ impl CalibrationUi {
                     }
                 }
 
-                let text = self.overlay_text(size, stale);
+                let has_anchor = state.pointer.lock().unwrap().anchor.is_some();
+                let text = self.overlay_text(size, stale, has_anchor);
                 painter.text(
                     // Between the top row (10 %) and the center row (50 %).
                     Pos2::new(rect.center().x, rect.min.y + 0.17 * rect.height()),
@@ -393,7 +409,7 @@ impl CalibrationUi {
             && self.capture.is_none()
             && matches!(self.phase, Phase::Result | Phase::Test | Phase::Drift)
         {
-            if self.anchor.is_some() {
+            if state.pointer.lock().unwrap().anchor.is_some() {
                 self.return_phase = self.phase;
                 self.phase = Phase::Reanchor;
                 self.message.clear();
@@ -403,7 +419,7 @@ impl CalibrationUi {
             return;
         }
         if esc {
-            self.stop(ctx);
+            self.stop(ctx, state);
             return;
         }
         if l {
@@ -464,8 +480,23 @@ impl CalibrationUi {
                     }
                 }
                 if self.points.is_empty() {
-                    // The center point defines the reference orientation.
-                    state.head.lock().unwrap().recenter();
+                    // The first calibration defines the reference orientation
+                    // with its center point. Further monitors are calibrated
+                    // in the same frame, so they must not recenter.
+                    let name = self.target_monitor.as_ref().map(|m| m.name.clone());
+                    let others = state
+                        .pointer
+                        .lock()
+                        .unwrap()
+                        .cals
+                        .iter()
+                        .any(|c| Some(&c.monitor.name) != name.as_ref());
+                    if others {
+                        self.message =
+                            "Altri monitor già calibrati: niente ricentra, si usa il loro riferimento".into();
+                    } else {
+                        state.recenter();
+                    }
                 }
             }
             self.capture = Some(Capture {
@@ -509,7 +540,7 @@ impl CalibrationUi {
             return;
         }
         if matches!(self.phase, Phase::SetAnchor | Phase::Reanchor) {
-            self.finish_anchor(&m, size);
+            self.finish_anchor(state, &m, size);
             return;
         }
         let frac = self.current_target_frac().unwrap();
@@ -518,10 +549,10 @@ impl CalibrationUi {
         match self.phase {
             Phase::Points => {
                 self.size = Some(size);
-                self.points.push(CalPoint {
-                    target,
-                    pose: m.pose,
-                });
+                // In the shared frame: with the current re-anchoring
+                // correction, as every other monitor's calibration.
+                let pose = rotation_to_pose(Self::corrected(state, &m.pose).matrix());
+                self.points.push(CalPoint { target, pose });
                 self.log_row(target, size, &m, None);
                 if self.points.len() == self.grid.len() {
                     self.reports = calib::calibrate_best(&self.points, Some(self.mm_per_px(size)));
@@ -529,6 +560,7 @@ impl CalibrationUi {
                         self.message = "Calcolo fallito: ripeti la calibrazione (R)".into();
                     } else {
                         self.calibrated_at = Some(Instant::now());
+                        self.store_calibration(state, size);
                         let summary = self.reports_summary(size);
                         if let Some(w) = self.log.as_mut() {
                             for line in summary.lines() {
@@ -545,7 +577,7 @@ impl CalibrationUi {
                     return;
                 };
                 let c = &best.calibration;
-                let rot = self.correction * pose_rotation(&m.pose);
+                let rot = Self::corrected(state, &m.pose);
                 let px = c.pixel_error_rot(&rot, target).unwrap_or(f64::INFINITY);
                 let deg = c.angular_error_rot(&rot, target).unwrap_or(f64::INFINITY);
                 self.log_row(target, size, &m, Some((px, deg)));
@@ -563,39 +595,62 @@ impl CalibrationUi {
         }
     }
 
-    fn finish_anchor(&mut self, m: &Measured, size: [f64; 2]) {
+    /// Hands the best calibration to the mouse, for the chosen monitor.
+    fn store_calibration(&mut self, state: &AppState, size: [f64; 2]) {
+        let Some(best) = self.reports.first() else {
+            return;
+        };
+        let Some(monitor) = self.target_monitor.clone() else {
+            self.message = "Monitor non rilevato: calibrazione non usabile per il mouse".into();
+            return;
+        };
+        if (monitor.w - size[0]).abs() > 2.0 || (monitor.h - size[1]).abs() > 2.0 {
+            self.message = format!(
+                "ATTENZIONE: la finestra è {}×{} ma {} è {}×{}: forse è sull'altro monitor? Calibrazione non usata per il mouse.",
+                size[0], size[1], monitor.name, monitor.w, monitor.h
+            );
+            return;
+        }
+        state.pointer.lock().unwrap().set_calibration(MonitorCal {
+            monitor: monitor.clone(),
+            calibration: best.calibration.clone(),
+            rms_deg: best.loo_rms_deg(),
+        });
+        self.message = format!("Calibrazione salvata per il mouse su {}", monitor.name);
+    }
+
+    fn finish_anchor(&mut self, state: &AppState, m: &Measured, size: [f64; 2]) {
         let Some(best) = self.reports.first() else {
             self.phase = Phase::Result;
             return;
         };
         let nose = best.calibration.nose();
-        let measured = pose_rotation(&m.pose);
+        let mut ps = state.pointer.lock().unwrap();
+        let corrected = ps.corrected(&m.pose);
         // Where the sticker appears on (or off) the screen, for the log.
         let target = best
             .calibration
-            .project_rot(&(self.correction * measured))
+            .project_rot(&corrected)
             .unwrap_or([f64::NAN, f64::NAN]);
         match self.phase {
             Phase::SetAnchor => {
-                self.anchor = Some(self.correction * measured);
+                ps.anchor = Some((corrected, nose));
+                drop(ps);
                 self.log_row(target, size, m, None);
-                self.message = "Adesivo registrato. Da ora A = riancora puntando l'adesivo.".into();
+                self.message =
+                    "Adesivo registrato. Da ora A (o Ctrl+Alt+A ovunque) = riancora puntando l'adesivo."
+                        .into();
                 self.phase = Phase::Result;
             }
             Phase::Reanchor => {
-                let Some(anchor) = self.anchor else {
+                let Some(moved) = ps.reanchor(&m.pose) else {
                     return;
                 };
-                let old = self.correction;
-                self.correction = calib::reanchor_correction(&nose, &measured, &anchor);
-                // How far the ray moved: the drift since the last anchoring.
-                let moved = ((old * measured) * nose)
-                    .angle(&((self.correction * measured) * nose))
-                    .to_degrees();
+                drop(ps);
                 self.filter.reset();
                 self.filtered = None;
                 self.log_row(target, size, m, Some((f64::NAN, moved)));
-                self.message = format!("Riancorato: corretti {moved:.2}°");
+                self.message = format!("Riancorato: il puntatore si è spostato di {moved:.2}°");
                 self.phase = self.return_phase;
             }
             _ => {}
@@ -622,7 +677,7 @@ impl CalibrationUi {
         s
     }
 
-    fn overlay_text(&self, size: [f64; 2], stale: bool) -> String {
+    fn overlay_text(&self, size: [f64; 2], stale: bool, has_anchor: bool) -> String {
         let mut s = String::new();
         if stale {
             s.push_str("!! NESSUN DATO DAL TELEFONO !!\n\n");
@@ -653,7 +708,7 @@ impl CalibrationUi {
                     }
                 }
                 s.push_str("Arancione: errore di ogni punto previsto da un modello che non l'ha visto.\nCerchio azzurro: dove punta il naso ora (punto grigio: senza filtro).\n\n");
-                if self.anchor.is_none() {
+                if !has_anchor {
                     s.push_str("S = registra l'adesivo sulla cornice (consigliato subito)\n");
                 }
                 s.push_str("T = test su punti casuali   D = verifica deriva (centro)   A = riancora sull'adesivo\nR = rifai   L = punto live   F = filtro anti-tremolio   Esc = esci\n");
