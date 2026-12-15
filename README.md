@@ -22,7 +22,7 @@ pc/                     Nucleo PC in Rust (workspace Cargo)
   hotgirl-core/         Buffer campioni, sincronizzazione orologi, estrazione posa
   hotgirl-app/          Ricevitore UDP + finestra egui + invio opentrack
   spike-cursor/         Spike: cursore assoluto su Wayland (portal RemoteDesktop + libei)
-android/                App Kotlin (foreground service, IMU a 100 Hz via UDP)
+android/                App Kotlin (foreground service, IMU fino a ~240 Hz via UDP)
 ```
 
 ## Stato
@@ -45,7 +45,7 @@ android/                App Kotlin (foreground service, IMU a 100 Hz via UDP)
 - **Spike cursore** (`spike-cursor`): cursore assoluto via portal RemoteDesktop
   (`ConnectToEIS`) + libei, sweep dei 4 angoli di ogni monitor. Compila;
   **da validare su una sessione Plasma reale**.
-- **App Android**: foreground service che invia `GAME_ROTATION_VECTOR` a 100 Hz via UDP
+- **App Android**: foreground service che invia `GAME_ROTATION_VECTOR` via UDP, alla frequenza scelta dal PC (50–200 Hz o il massimo del sensore, circa 240 Hz sul Pixel 9a)
   e risponde ai ping; wake lock + WifiLock a bassa latenza; UI minima con IP/porta.
   Compilata e provata sul Pixel 9a.
 
@@ -82,3 +82,89 @@ cargo run -p spike-cursor   # richiede una sessione Wayland/KDE
 3. Guarda dritto il monitor e premi «Ricentra». Ruotando la testa a sinistra lo yaw
    diventa positivo, alzando il naso il pitch diventa positivo; se opentrack li vuole
    al contrario, usa le sue opzioni di inversione.
+
+## Calibrazione su un monitor (solo telefono)
+
+Nell'app PC: sposta la finestra sul monitor da calibrare, imposta i pollici e premi
+**Calibrazione a schermo intero**. Punta il naso su ognuno dei 9 bersagli (17 con
+«griglia 4×4») e premi Spazio (il primo, al centro, fa anche da ricentra). Alla fine
+compaiono:
+
+- l'errore **su punti esclusi** (leave-one-out: ogni punto è previsto da un modello
+  che non l'ha visto), in gradi, pixel e mm, per tre modelli:
+  A (8 parametri, solo omografia), B (10, più la direzione del naso al ricentra) e
+  C (11, monitor fisico e occhi che ruotano attorno al perno del collo). Viene usato
+  quello con l'errore quadratico medio (RMS) più basso, segnato con `*`;
+- un cerchio azzurro che segue il naso in tempo reale, passato nel filtro
+  anti-tremolio 1€ (il punto grigio è il valore senza filtro). Il filtro si regola
+  nella pagina «Opzioni».
+
+Tasti: `T` test su bersagli casuali, `D` verifica deriva (ritorno al centro),
+`S` registra l'adesivo, `A` riancora, `F` filtro sì/no, `R` rifai, `L` punto live,
+`Esc` esci. Ogni misura finisce in `hotgirl-calib-<ora>.csv` nella cartella da cui
+si lancia l'app; `cargo run -p hotgirl-app --bin refit-calib -- <file.csv> [pollici]`
+ricalcola un registro con tutti i modelli e li misura sui punti di test.
+
+**Riancoraggio.** Attacca un adesivo al centro della cornice superiore. Subito dopo
+la calibrazione premi `S` e punta l'adesivo: la sua direzione diventa il riferimento.
+Quando il punto azzurro si è spostato (deriva dello yaw, montaggio scivolato), premi
+`A`, punta l'adesivo e premi Spazio: la correzione si applica senza rifare la
+calibrazione. «Ricentra» nella finestra principale invece invalida la calibrazione.
+
+## Mouse con la testa (KDE Plasma, Wayland)
+
+L'app crea un mouse virtuale assoluto con uinput: su Plasma 6.8 il suo campo copre
+l'intero desktop in pixel logici, quindi non serve nessun dialogo del portal. Serve
+che l'utente sia nel gruppo `input` (per `/dev/uinput` e per leggere i tasti globali).
+I monitor si leggono da `kscreen-doctor -o`.
+
+1. Scegli **Monitor da calibrare**, sposta la finestra su quel monitor e calibra.
+   Il primo monitor fa da ricentra; gli altri si calibrano nello stesso riferimento,
+   senza ricentra. Una calibrazione riuscita viene usata subito dal mouse.
+2. Registra l'adesivo (`S`) dopo la prima calibrazione.
+3. **Ctrl+Alt+Spazio** o **Pausa** accende e spegne il mouse con la testa, da qualunque
+   finestra. **Ctrl+Alt+A**: punta l'adesivo e resta fermo un secondo per riancorare.
+4. Con «pausa quando usi il mouse» il mouse vero ha la precedenza: la testa riprende
+   il controllo quando giri la testa di più di 4°. I clic si fanno col mouse vero.
+
+Ricentra, il cambio di montaggio e «Dimentica telefono» cancellano le calibrazioni.
+
+**Tasti rapidi** (pagina «Tasti rapidi», tutti modificabili, più combinazioni per
+azione): attiva/disattiva il mouse (Ctrl+Alt+Spazio, Pausa), riancora (Ctrl+Alt+A),
+registra l'adesivo (Ctrl+Alt+S), filtro sì/no (Ctrl+Alt+F), ricentra (nessun tasto
+predefinito).
+
+**Opzioni.**
+- Filtro anti-tremolio: quattro preset (Reattivo, Equilibrato, Stabile, Molto stabile)
+  o un unico cursore Reattivo ↔ Stabile; col mouse attivo mostra il tremolio del
+  cursore in px senza e con filtro. Sotto «Avanzate» i due parametri del filtro 1€.
+- Frequenza del sensore: Risparmio 50 Hz, Bilanciato 100 Hz, Fluido 200 Hz, Massimo
+  (circa 240 Hz), oppure su misura; il PC la manda al telefono ogni secondo (pacchetto
+  `SetRate`) e il telefono la applica e la ricorda. Più frequenza = più batteria.
+- Sei temi grafici e lingua italiana o inglese.
+
+**App del telefono.** Una schermata sola:
+- stato del collegamento (Hz, ritardo di rete, mouse attivo) e un grande bottone
+  Avvia/Ferma;
+- PC salvati, rinominabili: «Cerca PC» li trova sulla rete (broadcast UDP
+  `Discover`, il PC risponde `Announce` col suo nome), «Scansiona QR» legge il
+  codice mostrato dall'app PC (Diagnostica, o Panoramica quando nessun telefono è
+  collegato), «+» per un indirizzo a mano;
+- anteprima 3D del telefono, per controllare che il supporto sia dritto;
+- frequenza (stessi preset del PC, sincronizzata: vale l'ultima scelta) con il
+  consumo della batteria misurato;
+- scelta del sensore: giroscopio (predefinito), giroscopio + bussola, o la fusione
+  AOSP ad alta frequenza, con vantaggi, problemi e consumo di ciascuno;
+- vibrazione di conferma (attivabile) quando il PC riancora, registra l'adesivo o
+  accende/spegne il mouse; lingua italiana o inglese.
+
+Il telefono manda al PC batteria, temperatura, sensore e frequenza reale ogni
+secondo (`PhoneStatus`): l'app PC li mostra in alto e avvisa sotto il 15% o
+sopra i 40 °C. Le idee non ancora fatte sono in [docs/idee-future.md](docs/idee-future.md).
+
+**Salvataggio.** Opzioni e tasti in `~/.config/hotgirl/config.json`; centro della testa,
+calibrazioni dei monitor, adesivo e correzione in `~/.config/hotgirl/calibrazione.json`.
+Al riavvio dell'app PC tutto torna valido finché l'app del telefono resta accesa; se
+il telefono è stato riavviato, basta un riancoraggio sull'adesivo.
+
+diventano errore (circa 1 cm sullo schermo per 1 cm di spostamento).

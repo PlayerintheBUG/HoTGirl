@@ -1,17 +1,91 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">HoTGirl</string>
-    <string name="host_label">Indirizzo IP del PC</string>
-    <string name="host_hint">es. 192.168.1.10</string>
-    <string name="port_label">Porta UDP</string>
-    <string name="default_port">5555</string>
+    <string name="app_name" translatable="false">HoTGirl</string>
+    <string name="subtitle">head tracker</string>
+    <string name="notification_title">HoTGirl: tracking della testa attivo</string>
+
     <string name="start">Avvia</string>
     <string name="stop">Ferma</string>
-    <string name="status_running">Tracking attivo</string>
-    <string name="status_stopped">Tracking fermo</string>
-    <string name="status_missing_host">Inserisci l\'indirizzo del PC</string>
-    <string name="status_error">Errore: %1$s</string>
-    <string name="status_diag">Servizio attivo — inviati: %1$d, errori: %2$d\nUltimo errore: %3$s</string>
-    <string name="permission_granted">Permesso notifiche concesso</string>
-    <string name="notification_title">HoTGirl: head tracker attivo</string>
+    <string name="status_stopped">Fermo</string>
+    <string name="status_stopped_detail">Scegli il PC qui sotto e premi Avvia.</string>
+    <string name="status_waiting">In attesa del PC…</string>
+    <string name="status_waiting_detail">Invio a %1$s, ma il PC non risponde. È aperta l\'app HoTGirl sul PC? Siete sulla stessa rete?</string>
+    <string name="status_connected">Collegato a %1$s</string>
+    <string name="status_connected_detail">%1$d campioni/s · ritardo di rete %2$s · mouse %3$s</string>
+    <string name="mouse_on">attivo</string>
+    <string name="mouse_off">spento</string>
+    <string name="not_calibrated">· PC da calibrare</string>
+    <string name="no_pc_selected">Prima scegli o aggiungi un PC</string>
+
+    <string name="pc_title">PC</string>
+    <string name="pc_empty">Nessun PC salvato: premi «Cerca PC» con l\'app aperta sul PC, oppure scansiona il QR che mostra.</string>
+    <string name="find_pc">Cerca PC</string>
+    <string name="scan_qr">Scansiona QR</string>
+    <string name="add_pc">+</string>
+    <string name="searching">Cerco sulla rete…</string>
+    <string name="found_none">Nessun PC trovato. Apri l\'app HoTGirl sul PC e controlla che telefono e PC siano sulla stessa rete Wi-Fi.</string>
+    <string name="found_n">Trovati %1$d PC, salvati nella lista.</string>
+    <string name="qr_invalid">Questo QR non è un codice HoTGirl.</string>
+    <string name="qr_added">Aggiunto %1$s.</string>
+    <string name="qr_error">Scanner QR non disponibile: %1$s</string>
+    <string name="selected">in uso</string>
+    <string name="use">Usa</string>
+    <string name="rename">Rinomina</string>
+    <string name="delete">Elimina</string>
+    <string name="rename_title">Nome del PC</string>
+    <string name="rename_hint">Vuoto = usa il nome del PC (%1$s)</string>
+    <string name="add_title">Aggiungi un PC</string>
+    <string name="add_host">Indirizzo IP, es. 192.168.1.4</string>
+    <string name="add_port">Porta</string>
+    <string name="add_name">Nome (facoltativo)</string>
+    <string name="ok">OK</string>
+    <string name="cancel">Annulla</string>
+    <string name="delete_confirm">Eliminare %1$s dalla lista?</string>
+
+    <string name="preview_title">Anteprima 3D</string>
+    <string name="preview_hint">Il telefono come lo vede il sensore. Mettilo sul supporto, premi «Raddrizza» guardando dritto lo schermo, poi muovi la testa: se l\'anteprima ruota storta, il supporto non è dritto.</string>
+    <string name="preview_center">Raddrizza</string>
+    <string name="preview_off">Avvia il tracking per vedere l\'anteprima.</string>
+
+    <string name="rate_title">Frequenza</string>
+    <string name="rate_hint">Quante volte al secondo il telefono invia la posizione. Più alta = cursore più fluido e meno ritardo, ma più batteria e calore. Si cambia qui o dall\'app del PC: vale l\'ultima scelta.</string>
+    <string name="rate_saver">Risparmio\n50 Hz</string>
+    <string name="rate_balanced">Bilanciato\n100 Hz</string>
+    <string name="rate_smooth">Fluido\n200 Hz</string>
+    <string name="rate_max">Massimo</string>
+    <string name="rate_saver_desc">50 Hz: batteria al minimo, cursore un po\' più scattoso.</string>
+    <string name="rate_balanced_desc">100 Hz: buon compromesso tra fluidità e batteria.</string>
+    <string name="rate_smooth_desc">200 Hz: cursore fluido, più batteria.</string>
+    <string name="rate_max_desc">Il massimo del sensore scelto (circa 240 Hz con quello predefinito): più batteria e calore.</string>
+    <string name="rate_custom_desc">%1$d Hz, scelti dal PC.</string>
+    <string name="rate_measured">Inviati ora: %1$d campioni/s</string>
+    <string name="battery_line">Batteria %1$d%% · %2$s · consumo ora %3$s</string>
+    <string name="battery_left">, autonomia circa %1$.1f h</string>
+    <string name="battery_charging">in carica</string>
+    <string name="unknown">sconosciuto</string>
+
+    <string name="sensor_title">Sensore</string>
+    <string name="sensor_hint">Come il telefono calcola l\'orientamento. Dopo un cambio il riferimento cambia: sul PC riancora sull\'adesivo.</string>
+    <string name="sensor_game">Giroscopio (consigliato)</string>
+    <string name="sensor_game_desc">✔ Preciso e stabile, non disturbato da metallo, casse o magneti.\n✔ Calcolato nel chip dei sensori: consuma poco.\n✘ La direzione destra/sinistra deriva lentamente (circa 0,25° al minuto): ogni tanto si riancora sull\'adesivo.\nBatteria: bassa.</string>
+    <string name="sensor_compass">Giroscopio + bussola</string>
+    <string name="sensor_compass_desc">✔ Nessuna deriva destra/sinistra nel tempo: si orienta col nord.\n✘ Casse, cuffie, magneti, scrivanie e supporti di metallo spostano il cursore da soli.\n✘ La bussola va calibrata muovendo il telefono a «8» e può saltare di qualche grado.\nBatteria: bassa, poco più del giroscopio (il magnetometro resta acceso).</string>
+    <string name="sensor_aosp">Alta frequenza (AOSP)</string>
+    <string name="sensor_aosp_desc">✔ Fino a circa 480 Hz: un po\' meno ritardo.\n✘ Calcolato dal processore principale invece che dal chip dei sensori: tiene il telefono sveglio, più batteria e calore.\n✘ Fusione meno curata da Google: può tremare o derivare di più.\nBatteria: alta.</string>
+    <string name="sensor_specs">Massimo %1$d Hz · consumo dichiarato %2$.2f mA</string>
+    <string name="sensor_missing">Non disponibile su questo telefono.</string>
+
+    <string name="options_title">Opzioni</string>
+    <string name="vibrate">Vibrazione di conferma</string>
+    <string name="vibrate_hint">Il telefono vibra quando il PC riancora, registra l\'adesivo o accende e spegne il mouse.</string>
+    <string name="language">Lingua</string>
+    <string name="lang_system">Sistema</string>
+    <string name="lang_it" translatable="false">Italiano</string>
+    <string name="lang_en" translatable="false">English</string>
+
+    <string name="diag_title">Diagnostica</string>
+    <string name="diag_text">Inviati: %1$d · errori: %2$d\nRitardo del sensore: %3$s\nUltimo errore: %4$s</string>
+
+    <string name="err_no_pc">nessun PC scelto</string>
+    <string name="err_no_sensor">sensore di orientamento non disponibile</string>
 </resources>

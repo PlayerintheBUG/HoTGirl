@@ -5,8 +5,20 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hotgirl_core::{ClockSync, ForwardAxis, HeadFrame, Pose, SampleBuffer};
-use hotgirl_protocol::{OpentrackPose, Packet, Ping, OPENTRACK_PACKET_LEN, PING_PAYLOAD_LEN};
+mod calibration;
+mod hotkeys;
+mod i18n;
+mod persist;
+mod pointer;
+mod theme;
+mod ui;
+
+use hotgirl_core::{ClockSync, HeadFrame, Pose, SampleBuffer};
+use hotgirl_protocol::{
+    Announce, OpentrackPose, Packet, PcEvent, PcStatus, PhoneStatus, Ping, SetRate,
+    ANNOUNCE_PAYLOAD_LEN, HEADER_LEN, OPENTRACK_PACKET_LEN, PC_STATUS_PAYLOAD_LEN,
+    PING_PAYLOAD_LEN, SET_RATE_PAYLOAD_LEN,
+};
 
 /// After this long without samples the phone counts as disconnected and
 /// nothing is sent to opentrack.
@@ -54,7 +66,17 @@ fn main() -> eframe::Result {
     };
 
     let epoch = Instant::now();
-    let state = Arc::new(AppState::new(recorder));
+    let config = persist::load_config();
+    config.apply_globals();
+    let state = Arc::new(AppState::new(recorder, epoch, config, listen_port));
+    if let Some(msg) = persist::restore(&state) {
+        eprintln!("{msg}");
+        if state.config.lock().unwrap().mouse_on_at_start {
+            state.pointer_flags.enabled.store(true, Ordering::Release);
+        }
+        state.pointer.lock().unwrap().last_message = msg;
+    }
+    pointer::start(Arc::clone(&state));
 
     let rx_state = Arc::clone(&state);
     let rx_socket = Arc::clone(&socket);
@@ -69,16 +91,12 @@ fn main() -> eframe::Result {
 
     let ui_state = Arc::clone(&state);
     let mut options = eframe::NativeOptions::default();
-    options.viewport.inner_size = Some((560.0, 420.0).into());
+    options.viewport.inner_size = Some((1000.0, 720.0).into());
+    options.viewport.min_inner_size = Some((820.0, 560.0).into());
     let result = eframe::run_native(
         "HoTGirl",
         options,
-        Box::new(move |_cc| {
-            Ok(Box::new(App {
-                state: ui_state,
-                epoch,
-            }))
-        }),
+        Box::new(move |_cc| Ok(Box::new(ui::App::new(ui_state)))),
     );
 
     // The receive thread is still running: flush here so the tail of the
@@ -103,10 +121,33 @@ pub struct AppState {
     pub opentrack_enabled: AtomicBool,
     pub opentrack_addr: Mutex<String>,
     pub recorder: Mutex<Option<Recorder>>,
+    /// Start of the program, the time base of `stats.last_sample_ms`.
+    pub epoch: Instant,
+    /// Head-controlled mouse: calibrated monitors and re-anchoring.
+    pub pointer: Mutex<pointer::PointerState>,
+    pub pointer_flags: pointer::PointerFlags,
+    /// Options and hotkeys, saved in the configuration file.
+    pub config: Mutex<persist::Config>,
+    /// Action whose next key combination is being recorded.
+    pub hotkey_capture: Mutex<Option<hotkeys::Action>>,
+    /// Latest battery and sensor report of the phone, and when it came.
+    pub phone_status: Mutex<Option<(Instant, PhoneStatus)>>,
+    /// Last phone rate choice adopted (its counter).
+    rate_choice_seq: Mutex<u16>,
+    /// Latest event for the phone's vibration, and its counter.
+    pub pc_event: Mutex<(PcEvent, u16)>,
+    /// Name the phone shows for this PC.
+    pub pc_name: String,
+    pub listen_port: u16,
 }
 
 impl AppState {
-    fn new(recorder: Option<Recorder>) -> Self {
+    fn new(
+        recorder: Option<Recorder>,
+        epoch: Instant,
+        config: persist::Config,
+        listen_port: u16,
+    ) -> Self {
         Self {
             clock_sync: Mutex::new(ClockSync::new()),
             buffer: Mutex::new(SampleBuffer::new(4096)),
@@ -116,20 +157,52 @@ impl AppState {
             pose_version: AtomicU64::new(0),
             stats: Stats::default(),
             opentrack_enabled: AtomicBool::new(false),
-            opentrack_addr: Mutex::new("127.0.0.1:4242".to_string()),
+            opentrack_addr: Mutex::new(config.opentrack_addr.clone()),
             recorder: Mutex::new(recorder),
+            epoch,
+            pointer: Mutex::new(pointer::PointerState::default()),
+            pointer_flags: pointer::PointerFlags::default(),
+            config: Mutex::new(config),
+            hotkey_capture: Mutex::new(None),
+            phone_status: Mutex::new(None),
+            rate_choice_seq: Mutex::new(0),
+            pc_event: Mutex::new((PcEvent::None, 0)),
+            pc_name: pc_name(),
+            listen_port,
         }
     }
 
+    /// Tells the phone something happened, for its vibration feedback.
+    pub fn push_event(&self, event: PcEvent) {
+        let mut e = self.pc_event.lock().unwrap();
+        *e = (event, e.1.wrapping_add(1));
+    }
+
+    /// The phone report, if recent.
+    pub fn phone_status(&self) -> Option<PhoneStatus> {
+        self.phone_status
+            .lock()
+            .unwrap()
+            .filter(|(t, _)| t.elapsed() < Duration::from_secs(5))
+            .map(|(_, s)| s)
+    }
+
+    /// Recenters the head frame. Every calibration was made in the old
+    /// frame, so they are all forgotten.
+    pub fn recenter(&self) {
+        self.head.lock().unwrap().recenter();
+        self.pointer.lock().unwrap().clear_calibrations();
+    }
+
     /// Forgets the paired phone and everything learned from it.
-    fn forget_phone(&self) {
+    pub fn forget_phone(&self) {
         *self.phone_addr.lock().unwrap() = None;
         *self.clock_sync.lock().unwrap() = ClockSync::new();
         self.buffer.lock().unwrap().clear();
-        self.head.lock().unwrap().recenter();
+        self.recenter();
     }
 
-    fn is_stale(&self, epoch: &Instant) -> bool {
+    pub fn is_stale(&self, epoch: &Instant) -> bool {
         let last = self.stats.last_sample_ms.load(Ordering::Relaxed);
         last == 0 || epoch.elapsed().as_millis() as u64 > last + STALE_AFTER.as_millis() as u64
     }
@@ -148,129 +221,13 @@ pub struct Stats {
     pub last_sample_ms: AtomicU64,
 }
 
-struct App {
-    state: Arc<AppState>,
-    epoch: Instant,
-}
-
-impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            let state = &self.state;
-
-            ui.heading("HoTGirl – head tracker");
-            ui.separator();
-
-            ui.horizontal(|ui| {
-                ui.label("Telefono:");
-                let addr = *state.phone_addr.lock().unwrap();
-                match addr {
-                    Some(addr) => {
-                        ui.label(addr.to_string());
-                        if state.is_stale(&self.epoch) {
-                            ui.colored_label(egui::Color32::YELLOW, "(nessun dato)");
-                        }
-                        if ui.button("Dimentica telefono").clicked() {
-                            state.forget_phone();
-                        }
-                    }
-                    None => {
-                        ui.weak("in attesa del primo pacchetto");
-                    }
-                }
-            });
-
-            ui.horizontal(|ui| {
-                ui.label("Montaggio:");
-                let current = state.head.lock().unwrap().forward();
-                let mut selected = current;
-                egui::ComboBox::from_id_salt("forward_axis")
-                    .selected_text(selected.label())
-                    .show_ui(ui, |ui| {
-                        for axis in ForwardAxis::ALL {
-                            ui.selectable_value(&mut selected, axis, axis.label());
-                        }
-                    });
-                if selected != current {
-                    state.head.lock().unwrap().set_forward(selected);
-                }
-                if ui.button("Ricentra").clicked() {
-                    state.head.lock().unwrap().recenter();
-                }
-            });
-
-            let pose = *state.pose.lock().unwrap();
-            egui::Grid::new("pose").num_columns(2).show(ui, |ui| {
-                ui.label("Yaw");
-                ui.label(format!("{:+7.2}°", pose.yaw_deg));
-                ui.end_row();
-                ui.label("Pitch");
-                ui.label(format!("{:+7.2}°", pose.pitch_deg));
-                ui.end_row();
-                ui.label("Roll");
-                ui.label(format!("{:+7.2}°", pose.roll_deg));
-                ui.end_row();
-            });
-
-            ui.separator();
-            let stats = &state.stats;
-            ui.horizontal(|ui| {
-                ui.label("Pacchetti validi:");
-                ui.label(stats.valid_packets.load(Ordering::Relaxed).to_string());
-                ui.label("non validi:");
-                ui.label(stats.invalid_packets.load(Ordering::Relaxed).to_string());
-                ui.label("da altri mittenti:");
-                ui.label(stats.foreign_packets.load(Ordering::Relaxed).to_string());
-            });
-            ui.horizontal(|ui| {
-                ui.label("Campioni:");
-                ui.label(stats.samples.load(Ordering::Relaxed).to_string());
-                ui.label("fuori ordine scartati:");
-                ui.label(stats.late_samples.load(Ordering::Relaxed).to_string());
-            });
-
-            let sync = state.clock_sync.lock().unwrap().clone();
-            match (sync.offset_ns(), sync.best_rtt_ns()) {
-                (Some(offset), Some(rtt)) => {
-                    ui.label(format!(
-                        "Offset orologi (telefono−PC): {offset} ns, RTT minimo {:.2} ms",
-                        rtt as f64 / 1e6
-                    ));
-                }
-                _ => {
-                    ui.weak("Offset orologi: in attesa di pong");
-                }
-            }
-
-            ui.separator();
-            ui.horizontal(|ui| {
-                let mut enabled = state.opentrack_enabled.load(Ordering::Relaxed);
-                if ui.checkbox(&mut enabled, "Invia a opentrack").changed() {
-                    state.opentrack_enabled.store(enabled, Ordering::Relaxed);
-                }
-                let mut addr = state.opentrack_addr.lock().unwrap().clone();
-                if ui.text_edit_singleline(&mut addr).changed() {
-                    *state.opentrack_addr.lock().unwrap() = addr.clone();
-                }
-                if addr.parse::<SocketAddr>().is_err() {
-                    ui.colored_label(egui::Color32::RED, "indirizzo non valido");
-                }
-            });
-
-            if let Some(sample) = state.buffer.lock().unwrap().latest() {
-                ui.label(format!(
-                    "Ultimo campione: event={:+.3} ms  quat=({:+.3}, {:+.3}, {:+.3}, {:+.3})",
-                    sample.event_ts_ns as f64 / 1e6,
-                    sample.quat[0],
-                    sample.quat[1],
-                    sample.quat[2],
-                    sample.quat[3],
-                ));
-            }
-
-            ctx.request_repaint_after(Duration::from_millis(33));
-        });
-    }
+/// The host name, shown by the phone.
+fn pc_name() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|s| s.trim().to_string())
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "PC".into())
 }
 
 fn pc_now_ns(epoch: &Instant) -> i64 {
@@ -296,6 +253,18 @@ fn receive_loop(socket: Arc<UdpSocket>, state: Arc<AppState>, epoch: Instant) {
                 continue;
             }
         };
+
+        // Any phone may look for PCs: answer without pairing.
+        if matches!(packet, Packet::Discover) {
+            let mut out = [0u8; HEADER_LEN + ANNOUNCE_PAYLOAD_LEN];
+            let a = Announce {
+                port: state.listen_port,
+                name: state.pc_name.clone(),
+            };
+            hotgirl_protocol::encode_announce(0, pc_now_ns(&epoch), &a, &mut out);
+            let _ = socket.send_to(&out, addr);
+            continue;
+        }
 
         {
             let mut phone = state.phone_addr.lock().unwrap();
@@ -346,14 +315,37 @@ fn receive_loop(socket: Arc<UdpSocket>, state: Arc<AppState>, epoch: Instant) {
                 let now = pc_now_ns(&epoch);
                 state.clock_sync.lock().unwrap().on_pong(&pong, now);
             }
-            Packet::Ping(_) => {}
+            Packet::PhoneStatus(st) => {
+                *state.phone_status.lock().unwrap() = Some((Instant::now(), st));
+                let mut seen = state.rate_choice_seq.lock().unwrap();
+                if st.rate_choice_seq != 0 && st.rate_choice_seq != *seen {
+                    *seen = st.rate_choice_seq;
+                    state.config.lock().unwrap().sample_rate_hz = st.rate_choice_hz as u32;
+                    state.pointer_flags.dirty.store(true, Ordering::Release);
+                }
+            }
+            Packet::Ping(_)
+            | Packet::SetRate(_)
+            | Packet::Discover
+            | Packet::Announce(_)
+            | Packet::PcStatus(_) => {}
         }
     }
 }
 
 fn ping_loop(socket: Arc<UdpSocket>, state: Arc<AppState>, epoch: Instant) {
     let mut seq: u16 = 0;
+    let mut mouse_was = state.pointer_flags.enabled.load(Ordering::Acquire);
     loop {
+        let mouse_on = state.pointer_flags.enabled.load(Ordering::Acquire);
+        if mouse_on != mouse_was {
+            mouse_was = mouse_on;
+            state.push_event(if mouse_on {
+                PcEvent::MouseOn
+            } else {
+                PcEvent::MouseOff
+            });
+        }
         let phone = *state.phone_addr.lock().unwrap();
         if let Some(addr) = phone {
             let t_pc = pc_now_ns(&epoch);
@@ -361,8 +353,31 @@ fn ping_loop(socket: Arc<UdpSocket>, state: Arc<AppState>, epoch: Instant) {
             hotgirl_protocol::encode_ping(seq, t_pc, &Ping { t_pc_ns: t_pc }, &mut buf);
             let _ = socket.send_to(&buf, addr);
             seq = seq.wrapping_add(1);
+            let (event, event_seq) = *state.pc_event.lock().unwrap();
+            let st = PcStatus {
+                rtt_us: state
+                    .clock_sync
+                    .lock()
+                    .unwrap()
+                    .best_rtt_ns()
+                    .map_or(0, |n| (n / 1000).clamp(1, u32::MAX as u64) as u32),
+                mouse_on,
+                calibrated: !state.pointer.lock().unwrap().cals.is_empty(),
+                event,
+                event_seq,
+            };
+            let mut out = [0u8; HEADER_LEN + PC_STATUS_PAYLOAD_LEN];
+            hotgirl_protocol::encode_pc_status(seq, t_pc, &st, &mut out);
+            let _ = socket.send_to(&out, addr);
+            // Repeated about once a second: the phone acts only on a change.
+            if seq.is_multiple_of(10) {
+                let rate_hz = state.config.lock().unwrap().sample_rate_hz;
+                let mut buf = [0u8; hotgirl_protocol::HEADER_LEN + SET_RATE_PAYLOAD_LEN];
+                hotgirl_protocol::encode_set_rate(seq, t_pc, &SetRate { rate_hz }, &mut buf);
+                let _ = socket.send_to(&buf, addr);
+            }
         }
-        thread::sleep(Duration::from_millis(200));
+        thread::sleep(Duration::from_millis(100));
     }
 }
 
