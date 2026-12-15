@@ -11,6 +11,11 @@ pub const SAMPLE_PAYLOAD_LEN: usize = 28;
 pub const PING_PAYLOAD_LEN: usize = 8;
 pub const PONG_PAYLOAD_LEN: usize = 16;
 pub const SET_RATE_PAYLOAD_LEN: usize = 8;
+pub const ANNOUNCE_PAYLOAD_LEN: usize = 64;
+pub const PC_STATUS_PAYLOAD_LEN: usize = 8;
+pub const PHONE_STATUS_PAYLOAD_LEN: usize = 16;
+/// Longest PC name an [`Announce`] carries, in bytes.
+pub const MAX_NAME_LEN: usize = ANNOUNCE_PAYLOAD_LEN - 3;
 
 pub const MAGIC: u32 = 0x4854_4752; // "HTGR"
 pub const VERSION: u8 = 1;
@@ -22,6 +27,10 @@ pub enum Kind {
     Ping = 2,
     Pong = 3,
     SetRate = 4,
+    Discover = 5,
+    Announce = 6,
+    PcStatus = 7,
+    PhoneStatus = 8,
 }
 
 impl Kind {
@@ -31,6 +40,10 @@ impl Kind {
             2 => Some(Kind::Ping),
             3 => Some(Kind::Pong),
             4 => Some(Kind::SetRate),
+            5 => Some(Kind::Discover),
+            6 => Some(Kind::Announce),
+            7 => Some(Kind::PcStatus),
+            8 => Some(Kind::PhoneStatus),
             _ => None,
         }
     }
@@ -78,12 +91,82 @@ pub struct SetRate {
     pub rate_hz: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// PC→phone answer to a [`Kind::Discover`] broadcast (which has no
+/// payload): where the PC listens and what it is called.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Announce {
+    pub port: u16,
+    /// UTF-8, at most [`MAX_NAME_LEN`] bytes.
+    pub name: String,
+}
+
+/// Something the PC did, for the phone's vibration feedback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PcEvent {
+    None = 0,
+    Reanchored = 1,
+    StickerRecorded = 2,
+    MouseOn = 3,
+    MouseOff = 4,
+}
+
+impl PcEvent {
+    pub fn from_u8(v: u8) -> PcEvent {
+        match v {
+            1 => PcEvent::Reanchored,
+            2 => PcEvent::StickerRecorded,
+            3 => PcEvent::MouseOn,
+            4 => PcEvent::MouseOff,
+            _ => PcEvent::None,
+        }
+    }
+}
+
+/// PC→phone, with every ping: what the phone shows about the PC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PcStatus {
+    /// Best ping round trip, in µs; 0 if unknown.
+    pub rtt_us: u32,
+    pub mouse_on: bool,
+    pub calibrated: bool,
+    /// The latest event and its counter: the phone reacts when the counter
+    /// changes, so a lost packet only delays the feedback.
+    pub event: PcEvent,
+    pub event_seq: u16,
+}
+
+/// Phone→PC, about once a second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PhoneStatus {
+    /// 0…100, or 255 if unknown.
+    pub battery_pct: u8,
+    pub charging: bool,
+    /// Battery temperature in tenths of °C; i16::MIN if unknown.
+    pub temp_decic: i16,
+    /// Battery current in mA, negative while discharging; i32::MIN if unknown.
+    pub current_ma: i32,
+    /// Samples actually sent in the last second.
+    pub measured_hz: u16,
+    /// Sensor in use, see the Android app's sensor list.
+    pub sensor: u8,
+    /// Rate picked on the phone: counter of changes there (0 = none since
+    /// start) and the value (Hz, 0 = fastest). The PC adopts the value when
+    /// the counter changes.
+    pub rate_choice_seq: u16,
+    pub rate_choice_hz: u16,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Packet {
     Sample(Sample),
     Ping(Ping),
     Pong(Pong),
     SetRate(SetRate),
+    Discover,
+    Announce(Announce),
+    PcStatus(PcStatus),
+    PhoneStatus(PhoneStatus),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,6 +241,63 @@ pub fn encode_set_rate(
     out[20..24].fill(0);
 }
 
+pub fn encode_announce(
+    seq: u16,
+    sent_ts_ns: i64,
+    a: &Announce,
+    out: &mut [u8; HEADER_LEN + ANNOUNCE_PAYLOAD_LEN],
+) {
+    write_header(out, Kind::Announce, seq, sent_ts_ns);
+    out[16..].fill(0);
+    out[16..18].copy_from_slice(&a.port.to_le_bytes());
+    // Cut on a character boundary.
+    let mut end = a.name.len().min(MAX_NAME_LEN);
+    while !a.name.is_char_boundary(end) {
+        end -= 1;
+    }
+    out[18] = end as u8;
+    out[19..19 + end].copy_from_slice(&a.name.as_bytes()[..end]);
+}
+
+pub fn encode_discover(seq: u16, sent_ts_ns: i64, out: &mut [u8; HEADER_LEN]) {
+    write_header(out, Kind::Discover, seq, sent_ts_ns);
+}
+
+pub fn encode_pc_status(
+    seq: u16,
+    sent_ts_ns: i64,
+    st: &PcStatus,
+    out: &mut [u8; HEADER_LEN + PC_STATUS_PAYLOAD_LEN],
+) {
+    write_header(out, Kind::PcStatus, seq, sent_ts_ns);
+    out[16..20].copy_from_slice(&st.rtt_us.to_le_bytes());
+    out[20] = st.mouse_on as u8 | (st.calibrated as u8) << 1;
+    out[21] = st.event as u8;
+    out[22..24].copy_from_slice(&st.event_seq.to_le_bytes());
+}
+
+pub fn encode_phone_status(
+    seq: u16,
+    sent_ts_ns: i64,
+    st: &PhoneStatus,
+    out: &mut [u8; HEADER_LEN + PHONE_STATUS_PAYLOAD_LEN],
+) {
+    write_header(out, Kind::PhoneStatus, seq, sent_ts_ns);
+    out[16] = st.battery_pct;
+    out[17] = st.charging as u8;
+    out[18..20].copy_from_slice(&st.temp_decic.to_le_bytes());
+    out[20..24].copy_from_slice(&st.current_ma.to_le_bytes());
+    out[24..26].copy_from_slice(&st.measured_hz.to_le_bytes());
+    out[26] = st.sensor;
+    out[27] = 0;
+    out[28..30].copy_from_slice(&st.rate_choice_seq.to_le_bytes());
+    out[30..32].copy_from_slice(&st.rate_choice_hz.to_le_bytes());
+}
+
+fn read_u16_le(b: &[u8], off: usize) -> u16 {
+    u16::from_le_bytes(b[off..off + 2].try_into().unwrap())
+}
+
 /// Decodes a datagram received by the PC.
 pub fn decode(buf: &[u8]) -> Result<Packet, DecodeError> {
     if buf.len() < HEADER_LEN {
@@ -209,6 +349,44 @@ pub fn decode(buf: &[u8]) -> Result<Packet, DecodeError> {
             }
             Ok(Packet::SetRate(SetRate {
                 rate_hz: read_u32_le(buf, 16),
+            }))
+        }
+        Kind::Discover => Ok(Packet::Discover),
+        Kind::Announce => {
+            if buf.len() < HEADER_LEN + ANNOUNCE_PAYLOAD_LEN {
+                return Err(DecodeError);
+            }
+            let n = (buf[18] as usize).min(MAX_NAME_LEN);
+            Ok(Packet::Announce(Announce {
+                port: read_u16_le(buf, 16),
+                name: String::from_utf8_lossy(&buf[19..19 + n]).into_owned(),
+            }))
+        }
+        Kind::PcStatus => {
+            if buf.len() < HEADER_LEN + PC_STATUS_PAYLOAD_LEN {
+                return Err(DecodeError);
+            }
+            Ok(Packet::PcStatus(PcStatus {
+                rtt_us: read_u32_le(buf, 16),
+                mouse_on: buf[20] & 1 != 0,
+                calibrated: buf[20] & 2 != 0,
+                event: PcEvent::from_u8(buf[21]),
+                event_seq: read_u16_le(buf, 22),
+            }))
+        }
+        Kind::PhoneStatus => {
+            if buf.len() < HEADER_LEN + PHONE_STATUS_PAYLOAD_LEN {
+                return Err(DecodeError);
+            }
+            Ok(Packet::PhoneStatus(PhoneStatus {
+                battery_pct: buf[16],
+                charging: buf[17] != 0,
+                temp_decic: i16::from_le_bytes(buf[18..20].try_into().unwrap()),
+                current_ma: i32::from_le_bytes(buf[20..24].try_into().unwrap()),
+                measured_hz: read_u16_le(buf, 24),
+                sensor: buf[26],
+                rate_choice_seq: read_u16_le(buf, 28),
+                rate_choice_hz: read_u16_le(buf, 30),
             }))
         }
     }
@@ -290,6 +468,57 @@ mod tests {
             Packet::SetRate(r) => assert_eq!(r.rate_hz, 100),
             other => panic!("wrong kind: {other:?}"),
         }
+    }
+
+    #[test]
+    fn discovery_and_status_roundtrip() {
+        let mut buf = [0u8; HEADER_LEN];
+        encode_discover(0, 0, &mut buf);
+        assert_eq!(decode(&buf).unwrap(), Packet::Discover);
+
+        let long = "é".repeat(40); // 80 bytes, cut to 30 characters
+        let mut buf = [0u8; HEADER_LEN + ANNOUNCE_PAYLOAD_LEN];
+        encode_announce(
+            0,
+            0,
+            &Announce {
+                port: 5555,
+                name: long,
+            },
+            &mut buf,
+        );
+        match decode(&buf).unwrap() {
+            Packet::Announce(a) => {
+                assert_eq!(a.port, 5555);
+                assert_eq!(a.name, "é".repeat(30));
+            }
+            other => panic!("wrong kind: {other:?}"),
+        }
+
+        let st = PcStatus {
+            rtt_us: 4200,
+            mouse_on: true,
+            calibrated: false,
+            event: PcEvent::Reanchored,
+            event_seq: 9,
+        };
+        let mut buf = [0u8; HEADER_LEN + PC_STATUS_PAYLOAD_LEN];
+        encode_pc_status(0, 0, &st, &mut buf);
+        assert_eq!(decode(&buf).unwrap(), Packet::PcStatus(st));
+
+        let st = PhoneStatus {
+            battery_pct: 14,
+            charging: true,
+            temp_decic: -55,
+            current_ma: -480,
+            measured_hz: 241,
+            sensor: 2,
+            rate_choice_seq: 3,
+            rate_choice_hz: 100,
+        };
+        let mut buf = [0u8; HEADER_LEN + PHONE_STATUS_PAYLOAD_LEN];
+        encode_phone_status(0, 0, &st, &mut buf);
+        assert_eq!(decode(&buf).unwrap(), Packet::PhoneStatus(st));
     }
 
     #[test]

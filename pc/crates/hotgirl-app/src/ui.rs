@@ -385,6 +385,12 @@ impl App {
                     tr("Adesivo mancante", "No sticker")
                 },
             );
+            drop(ps);
+            if let Some(st) = state.phone_status() {
+                if let Some((color, text)) = battery_text(&st) {
+                    chip(ui, color, &text);
+                }
+            }
         });
     }
 
@@ -429,6 +435,10 @@ impl App {
     }
 
     fn page_overview(&mut self, ui: &mut egui::Ui, cfg: &mut Config) {
+        if self.state.phone_addr.lock().unwrap().is_none() {
+            self.pairing_card(ui);
+            ui.add_space(10.0);
+        }
         card(ui, tr("Mouse", "Mouse"), |ui| {
             self.mouse_toggle(ui, cfg);
             let ps = self.state.pointer.lock().unwrap();
@@ -1230,16 +1240,86 @@ impl App {
                 hint(
                     ui,
                     trf!(
-                        "Ricevuti ora: {measured:.0} campioni/s. Il telefono applica la scelta entro un secondo (serve l'app aggiornata).",
-                        "Received now: {measured:.0} samples/s. The phone applies the choice within a second (needs the updated app).",
+                        "Ricevuti ora: {measured:.0} campioni/s. Il telefono applica la scelta entro un secondo; si può cambiare anche dall'app del telefono.",
+                        "Received now: {measured:.0} samples/s. The phone applies the choice within a second; it can also be changed from the phone app.",
                     ),
                 );
             },
         );
     }
 
+    /// How to connect a phone: QR code, address and name.
+    fn pairing_card(&mut self, ui: &mut egui::Ui) {
+        card(ui, tr("Collega il telefono", "Connect the phone"), |ui| {
+            let port = self.state.listen_port;
+            let ip = local_ip();
+            ui.horizontal(|ui| {
+                match &ip {
+                    Some(ip) => {
+                        let url = format!(
+                            "hotgirl://{ip}:{port}?name={}",
+                            url_encode(&self.state.pc_name)
+                        );
+                        qr_code(ui, &url, 150.0);
+                    }
+                    None => {
+                        ui.label(tr("Rete non trovata", "No network found"));
+                    }
+                }
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(&self.state.pc_name)
+                            .size(18.0)
+                            .strong(),
+                    );
+                    if let Some(ip) = &ip {
+                        ui.label(RichText::new(format!("{ip}:{port}")).monospace().size(16.0));
+                    }
+                    ui.add_space(6.0);
+                    hint(
+                        ui,
+                        tr(
+                            "Nell'app HoTGirl del telefono premi «Cerca PC»: questo PC compare da solo se siete sulla stessa rete. Oppure premi «Scansiona QR» e inquadra questo codice.",
+                            "In the HoTGirl phone app press \"Find PC\": this PC shows up by itself on the same network. Or press \"Scan QR\" and frame this code.",
+                        ),
+                    );
+                });
+            });
+        });
+    }
+
     fn page_diagnostics(&mut self, ui: &mut egui::Ui, hz: f64) {
+        self.pairing_card(ui);
+        ui.add_space(10.0);
         let state = &self.state;
+        if let Some(st) = state.phone_status() {
+            card(
+                ui,
+                tr(
+                    "Batteria e sensore del telefono",
+                    "Phone battery and sensor",
+                ),
+                |ui| {
+                    if let Some((color, text)) = battery_text(&st) {
+                        ui.label(RichText::new(text).color(color));
+                    }
+                    if st.current_ma != i32::MIN {
+                        let ma = st.current_ma;
+                        ui.label(trf!(
+                            "Corrente della batteria: {ma} mA (negativa = si scarica)",
+                            "Battery current: {ma} mA (negative = discharging)",
+                        ));
+                    }
+                    ui.label(trf!(
+                        "Sensore: {} · {} campioni/s inviati",
+                        "Sensor: {} · {} samples/s sent",
+                        sensor_name(st.sensor),
+                        st.measured_hz
+                    ));
+                },
+            );
+            ui.add_space(10.0);
+        }
         card(ui, tr("Telefono", "Phone"), |ui| {
             let addr = *state.phone_addr.lock().unwrap();
             ui.horizontal(|ui| {
@@ -1359,5 +1439,105 @@ fn axis_label(a: ForwardAxis) -> &'static str {
         ForwardAxis::ScreenIn => tr("Retro in avanti", "Back facing forward"),
         ForwardAxis::Top => tr("Lato alto in avanti", "Top edge forward"),
         ForwardAxis::Bottom => tr("Lato basso in avanti", "Bottom edge forward"),
+    }
+}
+
+/// Battery chip text and color; a warning color when low or hot.
+fn battery_text(st: &hotgirl_protocol::PhoneStatus) -> Option<(Color32, String)> {
+    if st.battery_pct > 100 {
+        return None;
+    }
+    let pct = st.battery_pct;
+    let mut text = if st.charging {
+        trf!("Batteria {pct}% ⚡", "Battery {pct}% ⚡")
+    } else {
+        trf!("Batteria {pct}%", "Battery {pct}%")
+    };
+    let mut color = th().good;
+    if pct < 15 && !st.charging {
+        color = th().bad;
+        text.push_str(tr(" · quasi scarica", " · almost empty"));
+    } else if pct < 30 && !st.charging {
+        color = th().warn;
+    }
+    if st.temp_decic != i16::MIN {
+        let c = st.temp_decic as f32 / 10.0;
+        text.push_str(&format!(" · {c:.0} °C"));
+        if c >= 45.0 {
+            color = th().bad;
+            text.push_str(tr(" · troppo caldo", " · too hot"));
+        } else if c >= 40.0 && color != th().bad {
+            color = th().warn;
+            text.push_str(tr(" · caldo", " · warm"));
+        }
+    }
+    Some((color, text))
+}
+
+/// Matches the sensor list of the Android app.
+fn sensor_name(id: u8) -> &'static str {
+    match id {
+        0 => tr(
+            "Rotazione da giroscopio (Google)",
+            "Gyroscope rotation (Google)",
+        ),
+        1 => tr("Rotazione con bussola", "Rotation with compass"),
+        2 => tr(
+            "Rotazione da giroscopio AOSP (alta frequenza)",
+            "AOSP gyroscope rotation (high rate)",
+        ),
+        _ => tr("sconosciuto", "unknown"),
+    }
+}
+
+/// The address other devices on the network reach this PC at. Connecting
+/// a UDP socket sends nothing: it only picks the outgoing interface.
+fn local_ip() -> Option<std::net::IpAddr> {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("192.0.2.1:9").ok()?;
+    s.local_addr()
+        .ok()
+        .map(|a| a.ip())
+        .filter(|ip| !ip.is_loopback())
+}
+
+fn url_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Draws `text` as a QR code, dark on white with a quiet zone.
+fn qr_code(ui: &mut egui::Ui, text: &str, size: f32) {
+    let Ok(code) = qrcode::QrCode::new(text.as_bytes()) else {
+        return;
+    };
+    let modules: Vec<bool> = code
+        .to_colors()
+        .into_iter()
+        .map(|c| c == qrcode::Color::Dark)
+        .collect();
+    let n = (modules.len() as f64).sqrt() as usize;
+    let (r, p) = ui.allocate_painter(Vec2::splat(size), Sense::hover());
+    p.rect_filled(r.rect, 6.0, Color32::WHITE);
+    let cell = size / (n + 8) as f32;
+    let origin = r.rect.min + Vec2::splat(cell * 4.0);
+    for y in 0..n {
+        for x in 0..n {
+            if modules[y * n + x] {
+                let min = origin + Vec2::new(x as f32 * cell, y as f32 * cell);
+                p.rect_filled(
+                    Rect::from_min_size(min, Vec2::splat(cell + 0.5)),
+                    0.0,
+                    Color32::BLACK,
+                );
+            }
+        }
     }
 }

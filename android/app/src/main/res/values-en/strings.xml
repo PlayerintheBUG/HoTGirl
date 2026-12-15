@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="subtitle">head tracker</string>
+    <string name="notification_title">HoTGirl: head tracking on</string>
+
+    <string name="start">Start</string>
+    <string name="stop">Stop</string>
+    <string name="status_stopped">Stopped</string>
+    <string name="status_stopped_detail">Pick the PC below and press Start.</string>
+    <string name="status_waiting">Waiting for the PC…</string>
+    <string name="status_waiting_detail">Sending to %1$s, but the PC does not answer. Is the HoTGirl app open on the PC? Are you on the same network?</string>
+    <string name="status_connected">Connected to %1$s</string>
+    <string name="status_connected_detail">%1$d samples/s · network delay %2$s · mouse %3$s</string>
+    <string name="mouse_on">on</string>
+    <string name="mouse_off">off</string>
+    <string name="not_calibrated">· PC not calibrated</string>
+    <string name="no_pc_selected">Pick or add a PC first</string>
+
+    <string name="pc_title">PC</string>
+    <string name="pc_empty">No saved PC: press \"Find PC\" with the app open on the PC, or scan the QR code it shows.</string>
+    <string name="find_pc">Find PC</string>
+    <string name="scan_qr">Scan QR</string>
+    <string name="add_pc">+</string>
+    <string name="searching">Searching the network…</string>
+    <string name="found_none">No PC found. Open the HoTGirl app on the PC and check that phone and PC are on the same Wi-Fi.</string>
+    <string name="found_n">Found %1$d PCs, saved in the list.</string>
+    <string name="qr_invalid">This QR code is not a HoTGirl code.</string>
+    <string name="qr_added">Added %1$s.</string>
+    <string name="qr_error">QR scanner not available: %1$s</string>
+    <string name="selected">in use</string>
+    <string name="use">Use</string>
+    <string name="rename">Rename</string>
+    <string name="delete">Delete</string>
+    <string name="rename_title">PC name</string>
+    <string name="rename_hint">Empty = use the PC\'s own name (%1$s)</string>
+    <string name="add_title">Add a PC</string>
+    <string name="add_host">IP address, e.g. 192.168.1.4</string>
+    <string name="add_port">Port</string>
+    <string name="add_name">Name (optional)</string>
+    <string name="ok">OK</string>
+    <string name="cancel">Cancel</string>
+    <string name="delete_confirm">Remove %1$s from the list?</string>
+
+    <string name="preview_title">3D preview</string>
+    <string name="preview_hint">The phone as the sensor sees it. Put it on the mount, press \"Straighten\" while looking straight at the screen, then move your head: if the preview turns crooked, the mount is not straight.</string>
+    <string name="preview_center">Straighten</string>
+    <string name="preview_off">Start tracking to see the preview.</string>
+
+    <string name="rate_title">Rate</string>
+    <string name="rate_hint">How many times per second the phone sends its position. Higher = smoother cursor and less lag, but more battery and heat. Change it here or in the PC app: the last choice wins.</string>
+    <string name="rate_saver">Saver\n50 Hz</string>
+    <string name="rate_balanced">Balanced\n100 Hz</string>
+    <string name="rate_smooth">Smooth\n200 Hz</string>
+    <string name="rate_max">Maximum</string>
+    <string name="rate_saver_desc">50 Hz: least battery, slightly choppier cursor.</string>
+    <string name="rate_balanced_desc">100 Hz: a good balance of smoothness and battery.</string>
+    <string name="rate_smooth_desc">200 Hz: smooth cursor, more battery.</string>
+    <string name="rate_max_desc">The chosen sensor\'s maximum (about 240 Hz with the default one): most battery and heat.</string>
+    <string name="rate_custom_desc">%1$d Hz, chosen on the PC.</string>
+    <string name="rate_measured">Sending now: %1$d samples/s</string>
+    <string name="battery_line">Battery %1$d%% · %2$s · drawing %3$s now</string>
+    <string name="battery_left">, about %1$.1f h left</string>
+    <string name="battery_charging">charging</string>
+    <string name="unknown">unknown</string>
+
+    <string name="sensor_title">Sensor</string>
+    <string name="sensor_hint">How the phone computes its orientation. After a change the reference changes: re-anchor on the sticker on the PC.</string>
+    <string name="sensor_game">Gyroscope (recommended)</string>
+    <string name="sensor_game_desc">✔ Accurate and steady, not disturbed by metal, speakers or magnets.\n✔ Computed in the sensor chip: uses little power.\n✘ Left/right slowly drifts (about 0.25° per minute): re-anchor on the sticker now and then.\nBattery: low.</string>
+    <string name="sensor_compass">Gyroscope + compass</string>
+    <string name="sensor_compass_desc">✔ No left/right drift over time: it follows north.\n✘ Speakers, headphones, magnets, metal desks and mounts move the cursor by themselves.\n✘ The compass needs a figure-8 calibration and can jump by a few degrees.\nBattery: low, slightly more than the gyroscope (the magnetometer stays on).</string>
+    <string name="sensor_aosp">High rate (AOSP)</string>
+    <string name="sensor_aosp_desc">✔ Up to about 480 Hz: a little less lag.\n✘ Computed on the main processor instead of the sensor chip: keeps the phone awake, more battery and heat.\n✘ A less polished fusion than Google\'s: it may jitter or drift more.\nBattery: high.</string>
+    <string name="sensor_specs">Up to %1$d Hz · rated current %2$.2f mA</string>
+    <string name="sensor_missing">Not available on this phone.</string>
+
+    <string name="options_title">Options</string>
+    <string name="vibrate">Confirmation vibration</string>
+    <string name="vibrate_hint">The phone vibrates when the PC re-anchors, records the sticker or turns the mouse on and off.</string>
+    <string name="language">Language</string>
+    <string name="lang_system">System</string>
+
+    <string name="diag_title">Diagnostics</string>
+    <string name="diag_text">Sent: %1$d · errors: %2$d\nSensor delay: %3$s\nLast error: %4$s</string>
+
+    <string name="err_no_pc">no PC chosen</string>
+    <string name="err_no_sensor">orientation sensor not available</string>
+</resources>

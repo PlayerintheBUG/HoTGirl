@@ -671,6 +671,7 @@ impl CalibrationUi {
                 ps.anchor = Some((corrected, nose));
                 drop(ps);
                 state.pointer_flags.dirty.store(true, Ordering::Release);
+                state.push_event(hotgirl_protocol::PcEvent::StickerRecorded);
                 self.log_row(target, size, m, None);
                 self.message =
                     tr("Adesivo registrato. Da ora A (o il tasto rapido globale) = riancora puntando l'adesivo.", "Sticker recorded. From now on A (or the global hotkey) = re-anchor by pointing at the sticker.").into();
@@ -683,6 +684,7 @@ impl CalibrationUi {
                 drop(ps);
                 state.pointer_flags.dirty.store(true, Ordering::Release);
                 self.filter.reset();
+                state.push_event(hotgirl_protocol::PcEvent::Reanchored);
                 self.filtered = None;
                 self.log_row(target, size, m, Some((f64::NAN, moved)));
                 self.message = crate::trf!(

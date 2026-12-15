@@ -143,6 +143,25 @@ predefinito).
   `SetRate`) e il telefono la applica e la ricorda. Più frequenza = più batteria.
 - Sei temi grafici e lingua italiana o inglese.
 
+**App del telefono.** Una schermata sola:
+- stato del collegamento (Hz, ritardo di rete, mouse attivo) e un grande bottone
+  Avvia/Ferma;
+- PC salvati, rinominabili: «Cerca PC» li trova sulla rete (broadcast UDP
+  `Discover`, il PC risponde `Announce` col suo nome), «Scansiona QR» legge il
+  codice mostrato dall'app PC (Diagnostica, o Panoramica quando nessun telefono è
+  collegato), «+» per un indirizzo a mano;
+- anteprima 3D del telefono, per controllare che il supporto sia dritto;
+- frequenza (stessi preset del PC, sincronizzata: vale l'ultima scelta) con il
+  consumo della batteria misurato;
+- scelta del sensore: giroscopio (predefinito), giroscopio + bussola, o la fusione
+  AOSP ad alta frequenza, con vantaggi, problemi e consumo di ciascuno;
+- vibrazione di conferma (attivabile) quando il PC riancora, registra l'adesivo o
+  accende/spegne il mouse; lingua italiana o inglese.
+
+Il telefono manda al PC batteria, temperatura, sensore e frequenza reale ogni
+secondo (`PhoneStatus`): l'app PC li mostra in alto e avvisa sotto il 15% o
+sopra i 40 °C. Le idee non ancora fatte sono in [docs/idee-future.md](docs/idee-future.md).
+
 **Salvataggio.** Opzioni e tasti in `~/.config/hotgirl/config.json`; centro della testa,
 calibrazioni dei monitor, adesivo e correzione in `~/.config/hotgirl/calibrazione.json`.
 Al riavvio dell'app PC tutto torna valido finché l'app del telefono resta accesa; se

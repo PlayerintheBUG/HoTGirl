@@ -564,6 +564,7 @@ fn pointer_loop(state: Arc<AppState>) {
                         );
                         filter.reset();
                         flags.dirty.store(true, Ordering::Release);
+                        state.push_event(hotgirl_protocol::PcEvent::Reanchored);
                     }
                     (Some(p), AnchorPurpose::SetSticker) => {
                         let nose = ps.cals[0].calibration.nose();
@@ -571,6 +572,7 @@ fn pointer_loop(state: Arc<AppState>) {
                         ps.anchor = Some((r, nose));
                         ps.last_message = tr("Adesivo registrato", "Sticker recorded").into();
                         flags.dirty.store(true, Ordering::Release);
+                        state.push_event(hotgirl_protocol::PcEvent::StickerRecorded);
                     }
                     (None, _) => {
                         ps.last_message = tr(

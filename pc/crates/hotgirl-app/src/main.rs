@@ -15,8 +15,9 @@ mod ui;
 
 use hotgirl_core::{ClockSync, HeadFrame, Pose, SampleBuffer};
 use hotgirl_protocol::{
-    OpentrackPose, Packet, Ping, SetRate, OPENTRACK_PACKET_LEN, PING_PAYLOAD_LEN,
-    SET_RATE_PAYLOAD_LEN,
+    Announce, OpentrackPose, Packet, PcEvent, PcStatus, PhoneStatus, Ping, SetRate,
+    ANNOUNCE_PAYLOAD_LEN, HEADER_LEN, OPENTRACK_PACKET_LEN, PC_STATUS_PAYLOAD_LEN,
+    PING_PAYLOAD_LEN, SET_RATE_PAYLOAD_LEN,
 };
 
 /// After this long without samples the phone counts as disconnected and
@@ -67,7 +68,7 @@ fn main() -> eframe::Result {
     let epoch = Instant::now();
     let config = persist::load_config();
     config.apply_globals();
-    let state = Arc::new(AppState::new(recorder, epoch, config));
+    let state = Arc::new(AppState::new(recorder, epoch, config, listen_port));
     if let Some(msg) = persist::restore(&state) {
         eprintln!("{msg}");
         if state.config.lock().unwrap().mouse_on_at_start {
@@ -129,10 +130,24 @@ pub struct AppState {
     pub config: Mutex<persist::Config>,
     /// Action whose next key combination is being recorded.
     pub hotkey_capture: Mutex<Option<hotkeys::Action>>,
+    /// Latest battery and sensor report of the phone, and when it came.
+    pub phone_status: Mutex<Option<(Instant, PhoneStatus)>>,
+    /// Last phone rate choice adopted (its counter).
+    rate_choice_seq: Mutex<u16>,
+    /// Latest event for the phone's vibration, and its counter.
+    pub pc_event: Mutex<(PcEvent, u16)>,
+    /// Name the phone shows for this PC.
+    pub pc_name: String,
+    pub listen_port: u16,
 }
 
 impl AppState {
-    fn new(recorder: Option<Recorder>, epoch: Instant, config: persist::Config) -> Self {
+    fn new(
+        recorder: Option<Recorder>,
+        epoch: Instant,
+        config: persist::Config,
+        listen_port: u16,
+    ) -> Self {
         Self {
             clock_sync: Mutex::new(ClockSync::new()),
             buffer: Mutex::new(SampleBuffer::new(4096)),
@@ -149,7 +164,27 @@ impl AppState {
             pointer_flags: pointer::PointerFlags::default(),
             config: Mutex::new(config),
             hotkey_capture: Mutex::new(None),
+            phone_status: Mutex::new(None),
+            rate_choice_seq: Mutex::new(0),
+            pc_event: Mutex::new((PcEvent::None, 0)),
+            pc_name: pc_name(),
+            listen_port,
         }
+    }
+
+    /// Tells the phone something happened, for its vibration feedback.
+    pub fn push_event(&self, event: PcEvent) {
+        let mut e = self.pc_event.lock().unwrap();
+        *e = (event, e.1.wrapping_add(1));
+    }
+
+    /// The phone report, if recent.
+    pub fn phone_status(&self) -> Option<PhoneStatus> {
+        self.phone_status
+            .lock()
+            .unwrap()
+            .filter(|(t, _)| t.elapsed() < Duration::from_secs(5))
+            .map(|(_, s)| s)
     }
 
     /// Recenters the head frame. Every calibration was made in the old
@@ -186,6 +221,15 @@ pub struct Stats {
     pub last_sample_ms: AtomicU64,
 }
 
+/// The host name, shown by the phone.
+fn pc_name() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|s| s.trim().to_string())
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "PC".into())
+}
+
 fn pc_now_ns(epoch: &Instant) -> i64 {
     epoch.elapsed().as_nanos() as i64
 }
@@ -209,6 +253,18 @@ fn receive_loop(socket: Arc<UdpSocket>, state: Arc<AppState>, epoch: Instant) {
                 continue;
             }
         };
+
+        // Any phone may look for PCs: answer without pairing.
+        if matches!(packet, Packet::Discover) {
+            let mut out = [0u8; HEADER_LEN + ANNOUNCE_PAYLOAD_LEN];
+            let a = Announce {
+                port: state.listen_port,
+                name: state.pc_name.clone(),
+            };
+            hotgirl_protocol::encode_announce(0, pc_now_ns(&epoch), &a, &mut out);
+            let _ = socket.send_to(&out, addr);
+            continue;
+        }
 
         {
             let mut phone = state.phone_addr.lock().unwrap();
@@ -259,14 +315,37 @@ fn receive_loop(socket: Arc<UdpSocket>, state: Arc<AppState>, epoch: Instant) {
                 let now = pc_now_ns(&epoch);
                 state.clock_sync.lock().unwrap().on_pong(&pong, now);
             }
-            Packet::Ping(_) | Packet::SetRate(_) => {}
+            Packet::PhoneStatus(st) => {
+                *state.phone_status.lock().unwrap() = Some((Instant::now(), st));
+                let mut seen = state.rate_choice_seq.lock().unwrap();
+                if st.rate_choice_seq != 0 && st.rate_choice_seq != *seen {
+                    *seen = st.rate_choice_seq;
+                    state.config.lock().unwrap().sample_rate_hz = st.rate_choice_hz as u32;
+                    state.pointer_flags.dirty.store(true, Ordering::Release);
+                }
+            }
+            Packet::Ping(_)
+            | Packet::SetRate(_)
+            | Packet::Discover
+            | Packet::Announce(_)
+            | Packet::PcStatus(_) => {}
         }
     }
 }
 
 fn ping_loop(socket: Arc<UdpSocket>, state: Arc<AppState>, epoch: Instant) {
     let mut seq: u16 = 0;
+    let mut mouse_was = state.pointer_flags.enabled.load(Ordering::Acquire);
     loop {
+        let mouse_on = state.pointer_flags.enabled.load(Ordering::Acquire);
+        if mouse_on != mouse_was {
+            mouse_was = mouse_on;
+            state.push_event(if mouse_on {
+                PcEvent::MouseOn
+            } else {
+                PcEvent::MouseOff
+            });
+        }
         let phone = *state.phone_addr.lock().unwrap();
         if let Some(addr) = phone {
             let t_pc = pc_now_ns(&epoch);
@@ -274,15 +353,31 @@ fn ping_loop(socket: Arc<UdpSocket>, state: Arc<AppState>, epoch: Instant) {
             hotgirl_protocol::encode_ping(seq, t_pc, &Ping { t_pc_ns: t_pc }, &mut buf);
             let _ = socket.send_to(&buf, addr);
             seq = seq.wrapping_add(1);
+            let (event, event_seq) = *state.pc_event.lock().unwrap();
+            let st = PcStatus {
+                rtt_us: state
+                    .clock_sync
+                    .lock()
+                    .unwrap()
+                    .best_rtt_ns()
+                    .map_or(0, |n| (n / 1000).clamp(1, u32::MAX as u64) as u32),
+                mouse_on,
+                calibrated: !state.pointer.lock().unwrap().cals.is_empty(),
+                event,
+                event_seq,
+            };
+            let mut out = [0u8; HEADER_LEN + PC_STATUS_PAYLOAD_LEN];
+            hotgirl_protocol::encode_pc_status(seq, t_pc, &st, &mut out);
+            let _ = socket.send_to(&out, addr);
             // Repeated about once a second: the phone acts only on a change.
-            if seq.is_multiple_of(5) {
+            if seq.is_multiple_of(10) {
                 let rate_hz = state.config.lock().unwrap().sample_rate_hz;
                 let mut buf = [0u8; hotgirl_protocol::HEADER_LEN + SET_RATE_PAYLOAD_LEN];
                 hotgirl_protocol::encode_set_rate(seq, t_pc, &SetRate { rate_hz }, &mut buf);
                 let _ = socket.send_to(&buf, addr);
             }
         }
-        thread::sleep(Duration::from_millis(200));
+        thread::sleep(Duration::from_millis(100));
     }
 }
 
