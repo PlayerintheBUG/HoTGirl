@@ -10,6 +10,7 @@ pub const HEADER_LEN: usize = 16;
 pub const SAMPLE_PAYLOAD_LEN: usize = 28;
 pub const PING_PAYLOAD_LEN: usize = 8;
 pub const PONG_PAYLOAD_LEN: usize = 16;
+pub const SET_RATE_PAYLOAD_LEN: usize = 8;
 
 pub const MAGIC: u32 = 0x4854_4752; // "HTGR"
 pub const VERSION: u8 = 1;
@@ -20,6 +21,7 @@ pub enum Kind {
     Sample = 1,
     Ping = 2,
     Pong = 3,
+    SetRate = 4,
 }
 
 impl Kind {
@@ -28,6 +30,7 @@ impl Kind {
             1 => Some(Kind::Sample),
             2 => Some(Kind::Ping),
             3 => Some(Kind::Pong),
+            4 => Some(Kind::SetRate),
             _ => None,
         }
     }
@@ -66,11 +69,21 @@ pub struct Pong {
     pub t_phone_ns: i64,
 }
 
+/// PC→phone request for a sensor sampling rate. Sent again every second,
+/// so a phone restarted meanwhile picks it up; the phone acts only on a
+/// change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetRate {
+    /// Samples per second; 0 means the fastest rate the sensor offers.
+    pub rate_hz: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Packet {
     Sample(Sample),
     Ping(Ping),
     Pong(Pong),
+    SetRate(SetRate),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +147,17 @@ pub fn encode_pong(
     out[24..32].copy_from_slice(&p.t_phone_ns.to_le_bytes());
 }
 
+pub fn encode_set_rate(
+    seq: u16,
+    sent_ts_ns: i64,
+    r: &SetRate,
+    out: &mut [u8; HEADER_LEN + SET_RATE_PAYLOAD_LEN],
+) {
+    write_header(out, Kind::SetRate, seq, sent_ts_ns);
+    out[16..20].copy_from_slice(&r.rate_hz.to_le_bytes());
+    out[20..24].fill(0);
+}
+
 /// Decodes a datagram received by the PC.
 pub fn decode(buf: &[u8]) -> Result<Packet, DecodeError> {
     if buf.len() < HEADER_LEN {
@@ -177,6 +201,14 @@ pub fn decode(buf: &[u8]) -> Result<Packet, DecodeError> {
             Ok(Packet::Pong(Pong {
                 t_pc_ns: read_i64_le(buf, 16),
                 t_phone_ns: read_i64_le(buf, 24),
+            }))
+        }
+        Kind::SetRate => {
+            if buf.len() < HEADER_LEN + SET_RATE_PAYLOAD_LEN {
+                return Err(DecodeError);
+            }
+            Ok(Packet::SetRate(SetRate {
+                rate_hz: read_u32_le(buf, 16),
             }))
         }
     }
@@ -246,6 +278,16 @@ mod tests {
                 assert_eq!(p.t_pc_ns, 42);
                 assert_eq!(p.t_phone_ns, 500);
             }
+            other => panic!("wrong kind: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn set_rate_roundtrip() {
+        let mut buf = [0u8; HEADER_LEN + SET_RATE_PAYLOAD_LEN];
+        encode_set_rate(3, 77, &SetRate { rate_hz: 100 }, &mut buf);
+        match decode(&buf).unwrap() {
+            Packet::SetRate(r) => assert_eq!(r.rate_hz, 100),
             other => panic!("wrong kind: {other:?}"),
         }
     }

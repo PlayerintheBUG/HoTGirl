@@ -38,6 +38,9 @@ class HeadTrackerService : Service(), SensorEventListener {
     private var wifiLock: WifiManager.WifiLock? = null
     private var sensorThread: HandlerThread? = null
     private var listening = false
+    private var sensor: Sensor? = null
+    /** Rate asked by the PC, in Hz; 0 = fastest. Guarded by `this`. */
+    private var rateHz = 0
 
     // Touched only on the sensor thread.
     private val sampleBuf = ByteArray(SAMPLE_PACKET_LEN)
@@ -99,6 +102,8 @@ class HeadTrackerService : Service(), SensorEventListener {
     private fun setup(host: String, port: Int) {
         val sensor = sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
             ?: throw IllegalStateException("GAME_ROTATION_VECTOR non disponibile")
+        this.sensor = sensor
+        rateHz = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(PREF_RATE, 0)
         // Network lookup off the main thread would be better; for a literal IP
         // address this does not touch the network.
         targetPort = port
@@ -127,16 +132,46 @@ class HeadTrackerService : Service(), SensorEventListener {
         clockOffsetReady = false
         val thread = HandlerThread("hotgirl-sensor").apply { start() }
         sensorThread = thread
-        sensorManager.registerListener(this, sensor, 10_000, Handler(thread.looper))
-        listening = true
+        synchronized(this) {
+            register()
+            listening = true
+        }
+    }
+
+    /**
+     * Registers for the current [rateHz], delivered at once without
+     * batching. 0 asks for the fastest rate the sensor offers (200 Hz for
+     * the Pixel 9a fused sensor). Call with `this` locked.
+     */
+    private fun register() {
+        val s = sensor ?: return
+        val looper = sensorThread?.looper ?: return
+        val periodUs = if (rateHz <= 0) SensorManager.SENSOR_DELAY_FASTEST else 1_000_000 / rateHz
+        sensorManager.registerListener(this, s, periodUs, 0, Handler(looper))
+        currentRateHz.set(rateHz)
+    }
+
+    /** Called from the receive thread when the PC asks for another rate. */
+    private fun setRate(hz: Int) {
+        val clamped = if (hz <= 0) 0 else hz.coerceIn(5, 1000)
+        synchronized(this) {
+            if (clamped == rateHz) return
+            rateHz = clamped
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt(PREF_RATE, clamped).apply()
+            if (!listening) return
+            sensorManager.unregisterListener(this)
+            register()
+        }
     }
 
     /** Releases everything [setup] acquired. Safe to call more than once. */
     private fun teardown() {
         running.set(false)
-        if (listening) {
-            sensorManager.unregisterListener(this)
-            listening = false
+        synchronized(this) {
+            if (listening) {
+                sensorManager.unregisterListener(this)
+                listening = false
+            }
         }
         sensorThread?.quitSafely()
         sensorThread = null
@@ -206,6 +241,10 @@ class HeadTrackerService : Service(), SensorEventListener {
             if (packet.length < HEADER_LEN + 8) continue
             if (readI32(buf, 0) != MAGIC || buf[4].toInt() != VERSION) continue
             val kind = buf[5].toInt() and 0xFF
+            if (kind == KIND_SET_RATE) {
+                if (packet.length >= HEADER_LEN + 8) setRate(readI32(buf, 16))
+                continue
+            }
             if (kind != KIND_PING) continue
             val tPc = readI64(buf, 16)
             val now = SystemClock.elapsedRealtimeNanos()
@@ -254,6 +293,10 @@ class HeadTrackerService : Service(), SensorEventListener {
         const val PREFS = "hotgirl"
         const val PREF_HOST = "host"
         const val PREF_PORT = "port"
+        const val PREF_RATE = "rate_hz"
+
+        /** Sampling rate in use, in Hz; 0 = fastest. */
+        val currentRateHz = AtomicInteger(0)
 
         private const val CLOCK_PROBE_EVENTS = 64
         private const val CLOCK_BASE_MISMATCH_NS = 1_000_000_000L
@@ -263,6 +306,7 @@ class HeadTrackerService : Service(), SensorEventListener {
         const val KIND_SAMPLE = 1
         const val KIND_PING = 2
         const val KIND_PONG = 3
+        const val KIND_SET_RATE = 4
         const val HEADER_LEN = 16
         const val SAMPLE_PACKET_LEN = 44
         const val PONG_PACKET_LEN = 32

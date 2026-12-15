@@ -4,6 +4,7 @@
 //! evdev key name (`KEY_SPACE`, `KEY_F9`, …) plus the modifiers that must be
 //! held, exactly: Ctrl+Alt+A does not fire on Ctrl+Alt+Shift+A.
 
+use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -27,25 +28,42 @@ impl Action {
 
     pub fn label(self) -> &'static str {
         match self {
-            Action::ToggleMouse => "Attiva / disattiva il mouse",
-            Action::Reanchor => "Riancora sull'adesivo",
-            Action::SetSticker => "Registra l'adesivo",
-            Action::ToggleFilter => "Filtro anti-tremolio sì / no",
-            Action::Recenter => "Ricentra (cancella le calibrazioni)",
+            Action::ToggleMouse => tr("Attiva / disattiva il mouse", "Mouse on / off"),
+            Action::Reanchor => tr("Riancora sull'adesivo", "Re-anchor on the sticker"),
+            Action::SetSticker => tr("Registra l'adesivo", "Record the sticker"),
+            Action::ToggleFilter => tr(
+                "Filtro anti-tremolio sì / no",
+                "Anti-jitter filter on / off",
+            ),
+            Action::Recenter => tr(
+                "Ricentra (cancella le calibrazioni)",
+                "Recenter (clears calibrations)",
+            ),
         }
     }
 
     pub fn help(self) -> &'static str {
         match self {
-            Action::ToggleMouse => "Il cursore segue il naso oppure torna libero.",
-            Action::Reanchor => {
-                "Punta l'adesivo e resta fermo un secondo: corregge deriva e scivolamenti."
-            }
-            Action::SetSticker => {
-                "Punta l'adesivo e resta fermo un secondo: diventa il riferimento."
-            }
-            Action::ToggleFilter => "Cursore più stabile o più reattivo.",
-            Action::Recenter => "Nuovo riferimento: poi vanno rifatte le calibrazioni.",
+            Action::ToggleMouse => tr(
+                "Il cursore segue il naso oppure torna libero.",
+                "The cursor follows your nose, or is free again.",
+            ),
+            Action::Reanchor => tr(
+                "Punta l'adesivo e resta fermo un secondo: corregge deriva e scivolamenti.",
+                "Point at the sticker and hold still for a second: fixes drift and slipping.",
+            ),
+            Action::SetSticker => tr(
+                "Punta l'adesivo e resta fermo un secondo: diventa il riferimento.",
+                "Point at the sticker and hold still for a second: it becomes the reference.",
+            ),
+            Action::ToggleFilter => tr(
+                "Cursore più stabile o più reattivo.",
+                "Steadier or more responsive cursor.",
+            ),
+            Action::Recenter => tr(
+                "Nuovo riferimento: poi vanno rifatte le calibrazioni.",
+                "New reference: calibrations must then be redone.",
+            ),
         }
     }
 }
@@ -104,7 +122,7 @@ impl Binding {
             parts.push("Alt".into());
         }
         if self.shift {
-            parts.push("Maiusc".into());
+            parts.push(tr("Maiusc", "Shift").into());
         }
         if self.meta {
             parts.push("Super".into());
@@ -118,22 +136,22 @@ impl Binding {
 pub fn key_label(key: &str) -> String {
     let k = key.strip_prefix("KEY_").unwrap_or(key);
     match k {
-        "SPACE" => "Spazio".into(),
-        "PAUSE" => "Pausa".into(),
-        "SCROLLLOCK" => "Bloc Scorr".into(),
-        "ENTER" => "Invio".into(),
+        "SPACE" => tr("Spazio", "Space").into(),
+        "PAUSE" => tr("Pausa", "Pause").into(),
+        "SCROLLLOCK" => tr("Bloc Scorr", "Scroll Lock").into(),
+        "ENTER" => tr("Invio", "Enter").into(),
         "TAB" => "Tab".into(),
         "INSERT" => "Ins".into(),
-        "DELETE" => "Canc".into(),
+        "DELETE" => tr("Canc", "Del").into(),
         "HOME" => "Home".into(),
-        "END" => "Fine".into(),
-        "PAGEUP" => "Pag Su".into(),
-        "PAGEDOWN" => "Pag Giù".into(),
-        "UP" => "Su".into(),
-        "DOWN" => "Giù".into(),
-        "LEFT" => "Sinistra".into(),
-        "RIGHT" => "Destra".into(),
-        _ if k.starts_with("KP") => format!("Tastierino {}", &k[2..]),
+        "END" => tr("Fine", "End").into(),
+        "PAGEUP" => tr("Pag Su", "Page Up").into(),
+        "PAGEDOWN" => tr("Pag Giù", "Page Down").into(),
+        "UP" => tr("Su", "Up").into(),
+        "DOWN" => tr("Giù", "Down").into(),
+        "LEFT" => tr("Sinistra", "Left").into(),
+        "RIGHT" => tr("Destra", "Right").into(),
+        _ if k.starts_with("KP") => format!("{} {}", tr("Tastierino", "Keypad"), &k[2..]),
         _ => {
             let mut c = k.chars();
             match c.next() {

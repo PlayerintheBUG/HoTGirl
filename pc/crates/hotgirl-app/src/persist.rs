@@ -25,8 +25,19 @@ use crate::AppState;
 pub struct Config {
     pub hotkeys: Vec<HotkeyEntry>,
     pub filter_enabled: bool,
+    /// Anti-jitter strength, 0 (most responsive) … 100 (steadiest). Sets
+    /// the filter parameters unless `filter_advanced` is on.
+    pub filter_strength: f64,
+    /// Use `filter_min_cutoff` and `filter_beta` as they are.
+    pub filter_advanced: bool,
     pub filter_min_cutoff: f64,
     pub filter_beta: f64,
+    /// Phone sensor rate asked for, in Hz; 0 = the fastest it offers.
+    pub sample_rate_hz: u32,
+    /// [`crate::theme::THEMES`] id.
+    pub theme: String,
+    /// "it" or "en".
+    pub language: String,
     pub pause_on_mouse: bool,
     /// Head turn (degrees) that ends a pause caused by the real mouse.
     pub resume_deg: f64,
@@ -42,8 +53,13 @@ impl Default for Config {
         Self {
             hotkeys: hotkeys::defaults(),
             filter_enabled: true,
+            filter_strength: 50.0,
+            filter_advanced: false,
             filter_min_cutoff: 1.0,
             filter_beta: 0.01,
+            sample_rate_hz: 0,
+            theme: "notte".into(),
+            language: "it".into(),
             pause_on_mouse: true,
             resume_deg: 4.0,
             diagonal_in: 27.0,
@@ -56,11 +72,75 @@ impl Default for Config {
 
 impl Config {
     pub fn filter_params(&self) -> hotgirl_core::filter::OneEuroParams {
+        let (min_cutoff, beta) = if self.filter_advanced {
+            (self.filter_min_cutoff, self.filter_beta)
+        } else {
+            strength_params(self.filter_strength)
+        };
         hotgirl_core::filter::OneEuroParams {
-            min_cutoff: self.filter_min_cutoff,
-            beta: self.filter_beta,
+            min_cutoff,
+            beta,
             ..Default::default()
         }
+    }
+}
+
+/// Filter parameters `(min_cutoff Hz, beta)` for a strength 0…100.
+///
+/// Both move on a log scale: min_cutoff from 4 Hz (barely filtered) to
+/// 0.15 Hz (very steady when still), beta from 0.04 to 0.002 (more lag on
+/// fast turns as strength grows).
+pub fn strength_params(strength: f64) -> (f64, f64) {
+    let s = (strength / 100.0).clamp(0.0, 1.0);
+    let lerp_log = |a: f64, b: f64| (a.ln() + (b.ln() - a.ln()) * s).exp();
+    (lerp_log(4.0, 0.15), lerp_log(0.04, 0.002))
+}
+
+/// Named filter strengths shown as buttons.
+pub const FILTER_PRESETS: [(&str, &str, f64); 4] = [
+    ("Reattivo", "Responsive", 15.0),
+    ("Equilibrato", "Balanced", 45.0),
+    ("Stabile", "Steady", 70.0),
+    ("Molto stabile", "Very steady", 90.0),
+];
+
+/// Phone sampling presets: (it, en, Hz, it help, en help). 0 Hz = fastest.
+pub const RATE_PRESETS: [(&str, &str, u32, &str, &str); 4] = [
+    (
+        "Risparmio",
+        "Battery saver",
+        50,
+        "50 Hz: batteria al minimo, cursore un po' più scattoso",
+        "50 Hz: least battery, slightly choppier cursor",
+    ),
+    (
+        "Bilanciato",
+        "Balanced",
+        100,
+        "100 Hz: buon compromesso",
+        "100 Hz: a good compromise",
+    ),
+    (
+        "Fluido",
+        "Smooth",
+        200,
+        "200 Hz: cursore fluido, più batteria",
+        "200 Hz: smooth cursor, more battery",
+    ),
+    (
+        "Massimo",
+        "Maximum",
+        0,
+        "Il massimo del sensore (circa 240 Hz sul Pixel 9a): più batteria e calore",
+        "The sensor's maximum (about 240 Hz on the Pixel 9a): most battery and heat",
+    ),
+];
+
+impl Config {
+    /// Applies the language and theme to the whole process.
+    pub fn apply_globals(&self) {
+        crate::i18n::set_language(&self.language);
+        crate::theme::set(&self.theme);
     }
 }
 
@@ -302,13 +382,15 @@ pub fn restore(state: &AppState) -> Option<String> {
     if n == 0 {
         return None;
     }
-    let mut msg = format!(
-        "Calibrazioni ripristinate ({n} monitor). Se il cursore è spostato, punta l'adesivo e riancora."
+    let mut msg = crate::trf!(
+        "Calibrazioni ripristinate ({n} monitor). Se il cursore è spostato, punta l'adesivo e riancora.",
+        "Calibrations restored ({n} monitors). If the cursor is off, point at the sticker and re-anchor.",
     );
     if !skipped.is_empty() {
-        msg.push_str(&format!(
-            " Scartate perché il monitor è cambiato: {}.",
-            skipped.join(", ")
+        let list = skipped.join(", ");
+        msg.push_str(&crate::trf!(
+            " Scartate perché il monitor è cambiato: {list}.",
+            " Dropped because the monitor changed: {list}.",
         ));
     }
     Some(msg)
@@ -318,7 +400,8 @@ pub fn restore(state: &AppState) -> Option<String> {
 pub fn save_if_dirty(state: &AppState) {
     if state.pointer_flags.dirty.swap(false, Ordering::AcqRel) {
         if let Err(e) = save_all(state) {
-            state.pointer.lock().unwrap().last_message = format!("Salvataggio fallito: {e}");
+            state.pointer.lock().unwrap().last_message =
+                crate::trf!("Salvataggio fallito: {e}", "Saving failed: {e}");
         }
     }
 }
@@ -362,6 +445,10 @@ mod tests {
         let back: Config = serde_json::from_str(&json).unwrap();
         assert_eq!(back.hotkeys, cfg.hotkeys);
         // Missing fields take their default.
+        let (c0, b0) = strength_params(0.0);
+        let (c1, b1) = strength_params(100.0);
+        assert!((c0 - 4.0).abs() < 1e-9 && (c1 - 0.15).abs() < 1e-9);
+        assert!(b0 > b1 && strength_params(50.0).0 < c0);
         let partial: Config = serde_json::from_str("{\"filter_beta\": 0.02}").unwrap();
         assert_eq!(partial.filter_beta, 0.02);
         assert!(partial.pause_on_mouse);

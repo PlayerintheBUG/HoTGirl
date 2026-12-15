@@ -27,6 +27,7 @@ use hotgirl_core::Pose;
 use nalgebra::{Rotation3, Vector3};
 
 use crate::hotkeys::{self, Action, Binding, Mods};
+use crate::i18n::tr;
 use crate::AppState;
 
 /// Name of our virtual device, so that it is not taken for a real mouse.
@@ -57,11 +58,11 @@ impl Monitor {
             let min_x = all.iter().map(|m| m.x).fold(f64::INFINITY, f64::min);
             let max_x = all.iter().map(|m| m.x).fold(f64::NEG_INFINITY, f64::max);
             if self.x == min_x {
-                " – sinistra".into()
+                format!(" – {}", tr("sinistra", "left"))
             } else if self.x == max_x {
-                " – destra".into()
+                format!(" – {}", tr("destra", "right"))
             } else {
-                " – centro".into()
+                format!(" – {}", tr("centro", "center"))
             }
         };
         format!("{} {}×{}{}", self.name, self.w, self.h, side)
@@ -92,6 +93,8 @@ pub struct PointerState {
     pub current: Option<usize>,
     /// Last pointer position sent, desktop coordinates.
     pub last_point: Option<[f64; 2]>,
+    /// Cursor spread in px over the last half second: (raw, filtered).
+    pub jitter: Option<(f64, f64)>,
 }
 
 impl Default for PointerState {
@@ -105,6 +108,7 @@ impl Default for PointerState {
             last_message: String::new(),
             current: None,
             last_point: None,
+            jitter: None,
         }
     }
 }
@@ -446,16 +450,21 @@ pub fn run_action(state: &AppState, action: Action) {
             cfg.filter_enabled = !cfg.filter_enabled;
             let on = cfg.filter_enabled;
             drop(cfg);
-            state.pointer.lock().unwrap().last_message = format!(
-                "Filtro anti-tremolio {}",
-                if on { "attivo" } else { "spento" }
-            );
+            state.pointer.lock().unwrap().last_message = if on {
+                tr("Filtro anti-tremolio attivo", "Anti-jitter filter on")
+            } else {
+                tr("Filtro anti-tremolio spento", "Anti-jitter filter off")
+            }
+            .into();
             flags.dirty.store(true, Ordering::Release);
         }
         Action::Recenter => {
             state.recenter();
-            state.pointer.lock().unwrap().last_message =
-                "Ricentrato: calibrazioni cancellate, vanno rifatte".into();
+            state.pointer.lock().unwrap().last_message = tr(
+                "Ricentrato: calibrazioni cancellate, vanno rifatte",
+                "Recentered: calibrations cleared, redo them",
+            )
+            .into();
             flags.dirty.store(true, Ordering::Release);
         }
     }
@@ -489,6 +498,7 @@ fn pointer_loop(state: Arc<AppState>) {
     let mut anchor_capture: Option<AnchorCapture> = None;
     let epoch = Instant::now();
     let mut was_enabled = false;
+    let mut jitter = JitterMeter::default();
 
     loop {
         thread::sleep(Duration::from_millis(2));
@@ -515,11 +525,21 @@ fn pointer_loop(state: Arc<AppState>) {
                     last_version: state.pose_version.load(Ordering::Acquire),
                     samples: Vec::new(),
                 });
-                ps.last_message = "Punta l'adesivo e resta fermo…".into();
+                ps.last_message = tr(
+                    "Punta l'adesivo e resta fermo…",
+                    "Point at the sticker and hold still…",
+                )
+                .into();
             } else {
                 ps.last_message = match purpose {
-                    AnchorPurpose::Reanchor => "Riancoraggio impossibile: registra prima l'adesivo",
-                    AnchorPurpose::SetSticker => "Adesivo: prima calibra almeno un monitor",
+                    AnchorPurpose::Reanchor => tr(
+                        "Riancoraggio impossibile: registra prima l'adesivo",
+                        "Cannot re-anchor: record the sticker first",
+                    ),
+                    AnchorPurpose::SetSticker => tr(
+                        "Adesivo: prima calibra almeno un monitor",
+                        "Sticker: calibrate a monitor first",
+                    ),
                 }
                 .into();
             }
@@ -538,7 +558,10 @@ fn pointer_loop(state: Arc<AppState>) {
                 match (average_pose(&cap.samples), cap.purpose) {
                     (Some(p), AnchorPurpose::Reanchor) => {
                         let moved = ps.reanchor(&p).unwrap_or(0.0);
-                        ps.last_message = format!("Riancorato: corretti {moved:.2}°");
+                        ps.last_message = crate::trf!(
+                            "Riancorato: corretti {moved:.2}°",
+                            "Re-anchored: corrected {moved:.2}°"
+                        );
                         filter.reset();
                         flags.dirty.store(true, Ordering::Release);
                     }
@@ -546,12 +569,15 @@ fn pointer_loop(state: Arc<AppState>) {
                         let nose = ps.cals[0].calibration.nose();
                         let r = ps.corrected(&p);
                         ps.anchor = Some((r, nose));
-                        ps.last_message = "Adesivo registrato".into();
+                        ps.last_message = tr("Adesivo registrato", "Sticker recorded").into();
                         flags.dirty.store(true, Ordering::Release);
                     }
                     (None, _) => {
-                        ps.last_message =
-                            "Adesivo: dati insufficienti (il telefono sta inviando?)".into()
+                        ps.last_message = tr(
+                            "Adesivo: dati insufficienti (il telefono sta inviando?)",
+                            "Sticker: not enough data (is the phone sending?)",
+                        )
+                        .into()
                     }
                 }
             }
@@ -561,14 +587,20 @@ fn pointer_loop(state: Arc<AppState>) {
         if enabled != was_enabled {
             was_enabled = enabled;
             filter.reset();
+            jitter = JitterMeter::default();
+            state.pointer.lock().unwrap().jitter = None;
             paused_ray = None;
         }
         if !enabled {
-            state.pointer.lock().unwrap().status = "spento".into();
+            state.pointer.lock().unwrap().status = tr("spento", "off").into();
             continue;
         }
         if flags.calibrating.load(Ordering::Acquire) {
-            state.pointer.lock().unwrap().status = "in pausa durante la calibrazione".into();
+            state.pointer.lock().unwrap().status = tr(
+                "in pausa durante la calibrazione",
+                "paused during calibration",
+            )
+            .into();
             continue;
         }
         let version = state.pose_version.load(Ordering::Acquire);
@@ -577,14 +609,18 @@ fn pointer_loop(state: Arc<AppState>) {
         }
         last_version = version;
         if state.is_stale(&state.epoch) {
-            state.pointer.lock().unwrap().status = "in pausa: nessun dato dal telefono".into();
+            state.pointer.lock().unwrap().status = tr(
+                "in pausa: nessun dato dal telefono",
+                "paused: no data from the phone",
+            )
+            .into();
             continue;
         }
 
         let pose = *state.pose.lock().unwrap();
         let mut ps = state.pointer.lock().unwrap();
         if ps.cals.is_empty() {
-            ps.status = "nessun monitor calibrato".into();
+            ps.status = tr("nessun monitor calibrato", "no calibrated monitor").into();
             continue;
         }
         let rot = ps.corrected(&pose);
@@ -610,7 +646,11 @@ fn pointer_loop(state: Arc<AppState>) {
         }
         if let Some(r0) = paused_ray {
             if ray.angle(&r0).to_degrees() < resume_deg {
-                ps.status = "in pausa: stai usando il mouse".into();
+                ps.status = tr(
+                    "in pausa: stai usando il mouse",
+                    "paused: you are using the mouse",
+                )
+                .into();
                 continue;
             }
             paused_ray = None;
@@ -618,24 +658,38 @@ fn pointer_loop(state: Arc<AppState>) {
         }
 
         let Some((idx, point)) = choose_point(&ps.cals, &rot, ps.current) else {
-            ps.status = "il naso non punta verso nessun monitor".into();
+            ps.status = tr(
+                "il naso non punta verso nessun monitor",
+                "your nose points at no monitor",
+            )
+            .into();
             continue;
         };
         ps.current = Some(idx);
         filter.params = params;
-        let filtered = filter.filter(epoch.elapsed().as_secs_f64(), point);
+        let now = epoch.elapsed().as_secs_f64();
+        let filtered = filter.filter(now, point);
         let p = if filter_on { filtered } else { point };
+        jitter.push(now, point, filtered);
+        ps.jitter = jitter.value();
 
         // (Re)create the device when the desktop changes.
         let Some(bbox) = desktop_box(&ps.monitors) else {
-            ps.status = "monitor non rilevati (kscreen-doctor)".into();
+            ps.status = tr(
+                "monitor non rilevati (kscreen-doctor)",
+                "monitors not found (kscreen-doctor)",
+            )
+            .into();
             continue;
         };
         if device.as_ref().map(|d| d.1) != Some(bbox) {
             device = match make_device(bbox.2 as i32, bbox.3 as i32) {
                 Ok(d) => Some((d, bbox)),
                 Err(e) => {
-                    ps.status = format!("impossibile creare il mouse virtuale (uinput): {e}");
+                    ps.status = crate::trf!(
+                        "impossibile creare il mouse virtuale (uinput): {e}",
+                        "cannot create the virtual mouse (uinput): {e}",
+                    );
                     continue;
                 }
             };
@@ -652,9 +706,61 @@ fn pointer_loop(state: Arc<AppState>) {
         let mut ps = state.pointer.lock().unwrap();
         ps.last_point = Some(p);
         ps.status = match res {
-            Ok(()) => format!("attivo su {name} ({x}, {y})"),
-            Err(e) => format!("errore uinput: {e}"),
+            Ok(()) => crate::trf!("attivo su {name} ({x}, {y})", "on {name} ({x}, {y})"),
+            Err(e) => crate::trf!("errore uinput: {e}", "uinput error: {e}"),
         };
+    }
+}
+
+/// (time s, raw point, filtered point).
+type JitterPoint = (f64, [f64; 2], [f64; 2]);
+
+/// Spread of the cursor over the last [`JitterMeter::WINDOW_S`], without and
+/// with the filter: with the head still, this is the tremor that reaches
+/// the screen.
+#[derive(Default)]
+struct JitterMeter {
+    points: std::collections::VecDeque<JitterPoint>,
+}
+
+impl JitterMeter {
+    const WINDOW_S: f64 = 0.5;
+
+    fn push(&mut self, t: f64, raw: [f64; 2], filtered: [f64; 2]) {
+        self.points.push_back((t, raw, filtered));
+        while self
+            .points
+            .front()
+            .is_some_and(|p| t - p.0 > Self::WINDOW_S)
+        {
+            self.points.pop_front();
+        }
+    }
+
+    /// RMS distance from the mean, in px: (raw, filtered).
+    fn value(&self) -> Option<(f64, f64)> {
+        if self.points.len() < 10 {
+            return None;
+        }
+        let spread = |f: &dyn Fn(&JitterPoint) -> [f64; 2]| {
+            let n = self.points.len() as f64;
+            let (mut mx, mut my) = (0.0, 0.0);
+            for p in &self.points {
+                let v = f(p);
+                mx += v[0] / n;
+                my += v[1] / n;
+            }
+            let ss: f64 = self
+                .points
+                .iter()
+                .map(|p| {
+                    let v = f(p);
+                    (v[0] - mx).powi(2) + (v[1] - my).powi(2)
+                })
+                .sum();
+            (ss / n).sqrt()
+        };
+        Some((spread(&|p| p.1), spread(&|p| p.2)))
     }
 }
 

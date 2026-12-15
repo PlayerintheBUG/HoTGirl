@@ -7,12 +7,17 @@ use std::time::{Duration, Instant};
 
 mod calibration;
 mod hotkeys;
+mod i18n;
 mod persist;
 mod pointer;
+mod theme;
 mod ui;
 
 use hotgirl_core::{ClockSync, HeadFrame, Pose, SampleBuffer};
-use hotgirl_protocol::{OpentrackPose, Packet, Ping, OPENTRACK_PACKET_LEN, PING_PAYLOAD_LEN};
+use hotgirl_protocol::{
+    OpentrackPose, Packet, Ping, SetRate, OPENTRACK_PACKET_LEN, PING_PAYLOAD_LEN,
+    SET_RATE_PAYLOAD_LEN,
+};
 
 /// After this long without samples the phone counts as disconnected and
 /// nothing is sent to opentrack.
@@ -61,6 +66,7 @@ fn main() -> eframe::Result {
 
     let epoch = Instant::now();
     let config = persist::load_config();
+    config.apply_globals();
     let state = Arc::new(AppState::new(recorder, epoch, config));
     if let Some(msg) = persist::restore(&state) {
         eprintln!("{msg}");
@@ -253,7 +259,7 @@ fn receive_loop(socket: Arc<UdpSocket>, state: Arc<AppState>, epoch: Instant) {
                 let now = pc_now_ns(&epoch);
                 state.clock_sync.lock().unwrap().on_pong(&pong, now);
             }
-            Packet::Ping(_) => {}
+            Packet::Ping(_) | Packet::SetRate(_) => {}
         }
     }
 }
@@ -268,6 +274,13 @@ fn ping_loop(socket: Arc<UdpSocket>, state: Arc<AppState>, epoch: Instant) {
             hotgirl_protocol::encode_ping(seq, t_pc, &Ping { t_pc_ns: t_pc }, &mut buf);
             let _ = socket.send_to(&buf, addr);
             seq = seq.wrapping_add(1);
+            // Repeated about once a second: the phone acts only on a change.
+            if seq.is_multiple_of(5) {
+                let rate_hz = state.config.lock().unwrap().sample_rate_hz;
+                let mut buf = [0u8; hotgirl_protocol::HEADER_LEN + SET_RATE_PAYLOAD_LEN];
+                hotgirl_protocol::encode_set_rate(seq, t_pc, &SetRate { rate_hz }, &mut buf);
+                let _ = socket.send_to(&buf, addr);
+            }
         }
         thread::sleep(Duration::from_millis(200));
     }

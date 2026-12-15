@@ -22,7 +22,7 @@ pc/                     Nucleo PC in Rust (workspace Cargo)
   hotgirl-core/         Buffer campioni, sincronizzazione orologi, estrazione posa
   hotgirl-app/          Ricevitore UDP + finestra egui + invio opentrack
   spike-cursor/         Spike: cursore assoluto su Wayland (portal RemoteDesktop + libei)
-android/                App Kotlin (foreground service, IMU a 100 Hz via UDP)
+android/                App Kotlin (foreground service, IMU fino a ~240 Hz via UDP)
 ```
 
 ## Stato
@@ -45,7 +45,7 @@ android/                App Kotlin (foreground service, IMU a 100 Hz via UDP)
 - **Spike cursore** (`spike-cursor`): cursore assoluto via portal RemoteDesktop
   (`ConnectToEIS`) + libei, sweep dei 4 angoli di ogni monitor. Compila;
   **da validare su una sessione Plasma reale**.
-- **App Android**: foreground service che invia `GAME_ROTATION_VECTOR` a 100 Hz via UDP
+- **App Android**: foreground service che invia `GAME_ROTATION_VECTOR` via UDP, alla frequenza scelta dal PC (50–200 Hz o il massimo del sensore, circa 240 Hz sul Pixel 9a)
   e risponde ai ping; wake lock + WifiLock a bassa latenza; UI minima con IP/porta.
   Compilata e provata sul Pixel 9a.
 
@@ -96,8 +96,8 @@ compaiono:
   C (11, monitor fisico e occhi che ruotano attorno al perno del collo). Viene usato
   quello con l'errore quadratico medio (RMS) più basso, segnato con `*`;
 - un cerchio azzurro che segue il naso in tempo reale, passato nel filtro
-  anti-tremolio 1€ (il punto grigio è il valore senza filtro). I due parametri del
-  filtro si regolano nella finestra principale.
+  anti-tremolio 1€ (il punto grigio è il valore senza filtro). Il filtro si regola
+  nella pagina «Opzioni».
 
 Tasti: `T` test su bersagli casuali, `D` verifica deriva (ritorno al centro),
 `S` registra l'adesivo, `A` riancora, `F` filtro sì/no, `R` rifai, `L` punto live,
@@ -133,6 +133,15 @@ Ricentra, il cambio di montaggio e «Dimentica telefono» cancellano le calibraz
 azione): attiva/disattiva il mouse (Ctrl+Alt+Spazio, Pausa), riancora (Ctrl+Alt+A),
 registra l'adesivo (Ctrl+Alt+S), filtro sì/no (Ctrl+Alt+F), ricentra (nessun tasto
 predefinito).
+
+**Opzioni.**
+- Filtro anti-tremolio: quattro preset (Reattivo, Equilibrato, Stabile, Molto stabile)
+  o un unico cursore Reattivo ↔ Stabile; col mouse attivo mostra il tremolio del
+  cursore in px senza e con filtro. Sotto «Avanzate» i due parametri del filtro 1€.
+- Frequenza del sensore: Risparmio 50 Hz, Bilanciato 100 Hz, Fluido 200 Hz, Massimo
+  (circa 240 Hz), oppure su misura; il PC la manda al telefono ogni secondo (pacchetto
+  `SetRate`) e il telefono la applica e la ricorda. Più frequenza = più batteria.
+- Sei temi grafici e lingua italiana o inglese.
 
 **Salvataggio.** Opzioni e tasti in `~/.config/hotgirl/config.json`; centro della testa,
 calibrazioni dei monitor, adesivo e correzione in `~/.config/hotgirl/calibrazione.json`.

@@ -20,6 +20,7 @@ use hotgirl_core::rotation_to_pose;
 use hotgirl_core::Pose;
 use nalgebra::Rotation3;
 
+use crate::i18n::tr;
 use crate::pointer::{Monitor, MonitorCal};
 use crate::AppState;
 
@@ -424,7 +425,11 @@ impl CalibrationUi {
                 self.phase = Phase::Reanchor;
                 self.message.clear();
             } else {
-                self.message = "Prima registra l'adesivo (S)".into();
+                self.message = tr(
+                    "Prima registra l'adesivo (S)",
+                    "Record the sticker first (S)",
+                )
+                .into();
             }
             return;
         }
@@ -442,7 +447,7 @@ impl CalibrationUi {
                     if self.points.is_empty() {
                         self.size = None;
                     }
-                    self.message = "Ultimo punto annullato".into();
+                    self.message = tr("Ultimo punto annullato", "Last point undone").into();
                 }
             }
             Phase::Result => {
@@ -484,8 +489,11 @@ impl CalibrationUi {
                 if let Some(s) = self.size {
                     if s != size {
                         self.restart();
-                        self.message =
-                            "La finestra ha cambiato dimensione: calibrazione ricominciata".into();
+                        self.message = tr(
+                            "La finestra ha cambiato dimensione: calibrazione ricominciata",
+                            "The window changed size: calibration restarted",
+                        )
+                        .into();
                         return;
                     }
                 }
@@ -503,7 +511,7 @@ impl CalibrationUi {
                         .any(|c| Some(&c.monitor.name) != name.as_ref());
                     if others {
                         self.message =
-                            "Altri monitor già calibrati: niente ricentra, si usa il loro riferimento".into();
+                            tr("Altri monitor già calibrati: niente ricentra, si usa il loro riferimento", "Other monitors are already calibrated: no recentering, their reference is used").into();
                     } else {
                         state.recenter();
                     }
@@ -536,15 +544,17 @@ impl CalibrationUi {
         }
         let cap = self.capture.take().unwrap();
         let Some(m) = measure(&cap.samples) else {
-            self.message = format!(
+            self.message = crate::trf!(
                 "Pochi dati ({} campioni): il telefono sta inviando?",
+                "Too little data ({} samples): is the phone sending?",
                 cap.samples.len()
             );
             return;
         };
         if m.spread_deg > MAX_SPREAD_DEG {
-            self.message = format!(
+            self.message = crate::trf!(
                 "Testa non ferma (dispersione {:.2}°): riprova con Spazio",
+                "Head not still (spread {:.2}°): try again with Space",
                 m.spread_deg
             );
             return;
@@ -567,7 +577,11 @@ impl CalibrationUi {
                 if self.points.len() == self.grid.len() {
                     self.reports = calib::calibrate_best(&self.points, Some(self.mm_per_px(size)));
                     if self.reports.is_empty() {
-                        self.message = "Calcolo fallito: ripeti la calibrazione (R)".into();
+                        self.message = tr(
+                            "Calcolo fallito: ripeti la calibrazione (R)",
+                            "Fit failed: redo the calibration (R)",
+                        )
+                        .into();
                     } else {
                         self.calibrated_at = Some(Instant::now());
                         self.store_calibration(state, size);
@@ -611,12 +625,17 @@ impl CalibrationUi {
             return;
         };
         let Some(monitor) = self.target_monitor.clone() else {
-            self.message = "Monitor non rilevato: calibrazione non usabile per il mouse".into();
+            self.message = tr(
+                "Monitor non rilevato: calibrazione non usabile per il mouse",
+                "Monitor not found: calibration not usable for the mouse",
+            )
+            .into();
             return;
         };
         if (monitor.w - size[0]).abs() > 2.0 || (monitor.h - size[1]).abs() > 2.0 {
-            self.message = format!(
+            self.message = crate::trf!(
                 "ATTENZIONE: la finestra è {}×{} ma {} è {}×{}: forse è sull'altro monitor? Calibrazione non usata per il mouse.",
+                "WARNING: the window is {}×{} but {} is {}×{}: is it on the other monitor? Calibration not used for the mouse.",
                 size[0], size[1], monitor.name, monitor.w, monitor.h
             );
             return;
@@ -627,7 +646,11 @@ impl CalibrationUi {
             rms_deg: best.loo_rms_deg(),
         });
         state.pointer_flags.dirty.store(true, Ordering::Release);
-        self.message = format!("Calibrazione salvata per il mouse su {}", monitor.name);
+        self.message = crate::trf!(
+            "Calibrazione salvata per il mouse su {}",
+            "Calibration saved for the mouse on {}",
+            monitor.name
+        );
     }
 
     fn finish_anchor(&mut self, state: &AppState, m: &Measured, size: [f64; 2]) {
@@ -650,8 +673,7 @@ impl CalibrationUi {
                 state.pointer_flags.dirty.store(true, Ordering::Release);
                 self.log_row(target, size, m, None);
                 self.message =
-                    "Adesivo registrato. Da ora A (o Ctrl+Alt+A ovunque) = riancora puntando l'adesivo."
-                        .into();
+                    tr("Adesivo registrato. Da ora A (o il tasto rapido globale) = riancora puntando l'adesivo.", "Sticker recorded. From now on A (or the global hotkey) = re-anchor by pointing at the sticker.").into();
                 self.phase = Phase::Result;
             }
             Phase::Reanchor => {
@@ -663,7 +685,10 @@ impl CalibrationUi {
                 self.filter.reset();
                 self.filtered = None;
                 self.log_row(target, size, m, Some((f64::NAN, moved)));
-                self.message = format!("Riancorato: il puntatore si è spostato di {moved:.2}°");
+                self.message = crate::trf!(
+                    "Riancorato: il puntatore si è spostato di {moved:.2}°",
+                    "Re-anchored: the pointer moved by {moved:.2}°"
+                );
                 self.phase = self.return_phase;
             }
             _ => {}
@@ -674,8 +699,9 @@ impl CalibrationUi {
         let mm = self.mm_per_px(size);
         let mut s = String::new();
         for (i, r) in self.reports.iter().enumerate() {
-            s.push_str(&format!(
+            s.push_str(&crate::trf!(
                 "{} modello {}: errore su punti esclusi mediana {:.2}° ({:.0} px, {:.0} mm), RMS {:.2}°, massimo {:.2}° ({:.0} px, {:.0} mm)\n",
+                "{} model {}: error on left-out points median {:.2}° ({:.0} px, {:.0} mm), RMS {:.2}°, max {:.2}° ({:.0} px, {:.0} mm)\n",
                 if i == 0 { "*" } else { " " },
                 r.calibration.model.label(),
                 r.loo_median_deg(),
@@ -693,49 +719,61 @@ impl CalibrationUi {
     fn overlay_text(&self, size: [f64; 2], stale: bool, has_anchor: bool) -> String {
         let mut s = String::new();
         if stale {
-            s.push_str("!! NESSUN DATO DAL TELEFONO !!\n\n");
+            s.push_str(tr(
+                "!! NESSUN DATO DAL TELEFONO !!\n\n",
+                "!! NO DATA FROM THE PHONE !!\n\n",
+            ));
         }
         match self.phase {
             Phase::Points => {
                 let n = self.points.len();
                 let total = self.grid.len();
                 if n == 0 {
-                    s.push_str(&format!("Punto 1/{total} (centro): punta il NASO sul bersaglio, resta fermo e premi Spazio.\nQuesto punto fa anche da ricentra.\n"));
+                    s.push_str(&crate::trf!("Punto 1/{total} (centro): punta il NASO sul bersaglio, resta fermo e premi Spazio.\nQuesto punto fa anche da ricentra.\n", "Point 1/{total} (center): point your NOSE at the target, hold still and press Space.\nThis point also recenters.\n"));
                 } else {
-                    s.push_str(&format!(
+                    s.push_str(&crate::trf!(
                         "Punto {}/{total}: punta il naso sul bersaglio e premi Spazio.\n",
+                        "Point {}/{total}: point your nose at the target and press Space.\n",
                         n + 1
                     ));
                 }
-                s.push_str("Backspace = annulla ultimo punto   Esc = esci\n");
+                s.push_str(tr(
+                    "Backspace = annulla ultimo punto   Esc = esci\n",
+                    "Backspace = undo last point   Esc = exit\n",
+                ));
             }
             Phase::Result => {
-                s.push_str("Calibrazione completata.\n");
+                s.push_str(tr("Calibrazione completata.\n", "Calibration complete.\n"));
                 s.push_str(&self.reports_summary(size));
                 if let Some(best) = self.reports.first() {
                     if let calib::Geometry::Pivot(g) = &best.calibration.geometry {
-                        s.push_str(&format!(
+                        s.push_str(&crate::trf!(
                             "  modello C: distanza occhi-schermo {:.0} mm, occhi rispetto al perno del collo ({:.0}, {:.0}, {:.0}) mm\n",
+                            "  model C: eye-screen distance {:.0} mm, eyes relative to the neck pivot ({:.0}, {:.0}, {:.0}) mm\n",
                             g.distance_mm(), g.eye.x, g.eye.y, g.eye.z
                         ));
                     }
                 }
-                s.push_str("Arancione: errore di ogni punto previsto da un modello che non l'ha visto.\nCerchio azzurro: dove punta il naso ora (punto grigio: senza filtro).\n\n");
+                s.push_str(tr("Arancione: errore di ogni punto previsto da un modello che non l'ha visto.\nCerchio azzurro: dove punta il naso ora (punto grigio: senza filtro).\n\n", "Orange: error of each point predicted by a model that did not see it.\nBlue circle: where your nose points now (gray dot: unfiltered).\n\n"));
                 if !has_anchor {
-                    s.push_str("S = registra l'adesivo sulla cornice (consigliato subito)\n");
+                    s.push_str(tr(
+                        "S = registra l'adesivo sulla cornice (consigliato subito)\n",
+                        "S = record the sticker on the bezel (recommended now)\n",
+                    ));
                 }
-                s.push_str("T = test su punti casuali   D = verifica deriva (centro)   A = riancora sull'adesivo\nR = rifai   L = punto live   F = filtro anti-tremolio   Esc = esci\n");
+                s.push_str(tr("T = test su punti casuali   D = verifica deriva (centro)   A = riancora sull'adesivo\nR = rifai   L = punto live   F = filtro anti-tremolio   Esc = esci\n", "T = test on random points   D = drift check (center)   A = re-anchor on the sticker\nR = redo   L = live dot   F = anti-jitter filter   Esc = exit\n"));
             }
             Phase::Test => {
-                s.push_str("Test: punta il naso sul bersaglio e premi Spazio.   A = riancora   Invio = torna al risultato\n");
+                s.push_str(tr("Test: punta il naso sul bersaglio e premi Spazio.   A = riancora   Invio = torna al risultato\n", "Test: point your nose at the target and press Space.   A = re-anchor   Enter = back to the result\n"));
                 if !self.test_results.is_empty() {
                     let mm = self.mm_per_px(size);
                     let px: Vec<f64> = self.test_results.iter().map(|r| r.0).collect();
                     let deg: Vec<f64> = self.test_results.iter().map(|r| r.1).collect();
                     let max_px = px.iter().copied().fold(0.0, f64::max);
                     let max_deg = deg.iter().copied().fold(0.0, f64::max);
-                    s.push_str(&format!(
+                    s.push_str(&crate::trf!(
                         "{} punti: mediana {:.2}° ({:.0} px, {:.0} mm), massimo {:.2}° ({:.0} px, {:.0} mm)\n",
+                        "{} points: median {:.2}° ({:.0} px, {:.0} mm), max {:.2}° ({:.0} px, {:.0} mm)\n",
                         px.len(),
                         calib::median(deg),
                         calib::median(px.clone()),
@@ -747,37 +785,41 @@ impl CalibrationUi {
                 }
             }
             Phase::Drift => {
-                s.push_str("Deriva: punta il naso sul centro e premi Spazio. Ripeti dopo qualche minuto di uso normale.   A = riancora   Invio = torna al risultato\n");
+                s.push_str(tr("Deriva: punta il naso sul centro e premi Spazio. Ripeti dopo qualche minuto di uso normale.   A = riancora   Invio = torna al risultato\n", "Drift: point your nose at the center and press Space. Repeat after a few minutes of normal use.   A = re-anchor   Enter = back to the result\n"));
                 let mm = self.mm_per_px(size);
                 for (min, px, deg) in &self.drift_results {
-                    s.push_str(&format!(
+                    s.push_str(&crate::trf!(
                         "  dopo {min:5.1} min: {deg:.2}°  ({px:.0} px, {:.0} mm)\n",
+                        "  after {min:5.1} min: {deg:.2}°  ({px:.0} px, {:.0} mm)\n",
                         px * mm
                     ));
                 }
             }
             Phase::SetAnchor => {
-                s.push_str("ADESIVO: punta il naso sull'adesivo al centro della cornice superiore, resta fermo e premi Spazio.\nQuesta direzione resta il riferimento per riancorare.   Invio = annulla\n");
+                s.push_str(tr("ADESIVO: punta il naso sull'adesivo al centro della cornice superiore, resta fermo e premi Spazio.\nQuesta direzione resta il riferimento per riancorare.   Invio = annulla\n", "STICKER: point your nose at the sticker in the middle of the top bezel, hold still and press Space.\nThis direction stays the reference for re-anchoring.   Enter = cancel\n"));
             }
             Phase::Reanchor => {
-                s.push_str("RIANCORA: punta il naso sull'adesivo, resta fermo e premi Spazio.   Invio = annulla\n");
+                s.push_str(tr("RIANCORA: punta il naso sull'adesivo, resta fermo e premi Spazio.   Invio = annulla\n", "RE-ANCHOR: point your nose at the sticker, hold still and press Space.   Enter = cancel\n"));
             }
         }
-        s.push_str(&format!(
-            "\nFiltro anti-tremolio: {}\n",
-            if self.filter_enabled {
-                "attivo"
-            } else {
-                "spento"
-            }
-        ));
+        s.push_str(if self.filter_enabled {
+            tr(
+                "\nFiltro anti-tremolio: attivo\n",
+                "\nAnti-jitter filter: on\n",
+            )
+        } else {
+            tr(
+                "\nFiltro anti-tremolio: spento\n",
+                "\nAnti-jitter filter: off\n",
+            )
+        });
         if !self.message.is_empty() {
             s.push('\n');
             s.push_str(&self.message);
             s.push('\n');
         }
         if let Some(p) = &self.log_path {
-            s.push_str(&format!("\nRegistro: {p}\n"));
+            s.push_str(&crate::trf!("\nRegistro: {p}\n", "\nLog: {p}\n"));
         }
         s
     }

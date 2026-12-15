@@ -14,22 +14,15 @@ use hotgirl_core::ForwardAxis;
 
 use crate::calibration::CalibrationUi;
 use crate::hotkeys::{self, Action};
+use crate::i18n::{tr, LANGUAGES};
 use crate::persist::{self, Config};
 use crate::pointer::run_action;
-use crate::AppState;
+use crate::theme::{self, Theme};
+use crate::{trf, AppState};
 
-// Palette.
-const BG: Color32 = Color32::from_rgb(0x12, 0x14, 0x19);
-const PANEL: Color32 = Color32::from_rgb(0x17, 0x1a, 0x21);
-const CARD: Color32 = Color32::from_rgb(0x1e, 0x22, 0x2b);
-const CARD_EDGE: Color32 = Color32::from_rgb(0x2a, 0x2f, 0x3a);
-const TEXT: Color32 = Color32::from_rgb(0xe6, 0xe8, 0xee);
-const MUTED: Color32 = Color32::from_rgb(0x8b, 0x92, 0xa3);
-const ACCENT: Color32 = Color32::from_rgb(0x00, 0xc8, 0xe6);
-const ACCENT_DIM: Color32 = Color32::from_rgb(0x0b, 0x4a, 0x56);
-const GOOD: Color32 = Color32::from_rgb(0x3d, 0xd6, 0x8c);
-const WARN: Color32 = Color32::from_rgb(0xf5, 0xb7, 0x3b);
-const BAD: Color32 = Color32::from_rgb(0xf2, 0x5f, 0x5c);
+fn th() -> &'static Theme {
+    theme::t()
+}
 
 /// Buttons need time to move the eyes from the button to the sticker.
 const BUTTON_DELAY: Duration = Duration::from_millis(1500);
@@ -54,11 +47,11 @@ impl Page {
 
     fn label(self) -> &'static str {
         match self {
-            Page::Overview => "Panoramica",
-            Page::Calibration => "Calibrazione",
-            Page::Hotkeys => "Tasti rapidi",
-            Page::Options => "Opzioni",
-            Page::Diagnostics => "Diagnostica",
+            Page::Overview => tr("Panoramica", "Overview"),
+            Page::Calibration => tr("Calibrazione", "Calibration"),
+            Page::Hotkeys => tr("Tasti rapidi", "Hotkeys"),
+            Page::Options => tr("Opzioni", "Options"),
+            Page::Diagnostics => tr("Diagnostica", "Diagnostics"),
         }
     }
 
@@ -77,7 +70,8 @@ pub struct App {
     pub state: Arc<AppState>,
     pub calibration: CalibrationUi,
     page: Page,
-    styled: bool,
+    /// Theme the style was built for.
+    styled: Option<usize>,
     rate: (Instant, u64, f64),
     /// An action started from a button, run after [`BUTTON_DELAY`].
     delayed: Option<(Instant, Action)>,
@@ -90,7 +84,7 @@ impl App {
             state,
             calibration: CalibrationUi::default(),
             page: Page::Overview,
-            styled: false,
+            styled: None,
             rate: (Instant::now(), samples, 0.0),
             delayed: None,
         }
@@ -109,15 +103,24 @@ impl App {
 }
 
 fn setup_style(ctx: &egui::Context) {
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = BG;
-    v.window_fill = PANEL;
-    v.extreme_bg_color = Color32::from_rgb(0x0e, 0x10, 0x14);
-    v.faint_bg_color = CARD;
-    v.override_text_color = Some(TEXT);
-    v.hyperlink_color = ACCENT;
-    v.selection.bg_fill = ACCENT_DIM;
-    v.selection.stroke = Stroke::new(1.0, ACCENT);
+    let t = th();
+    let mut v = if t.dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    v.panel_fill = th().bg;
+    v.window_fill = th().panel;
+    v.extreme_bg_color = if t.dark {
+        t.bg.linear_multiply(0.75)
+    } else {
+        Color32::WHITE
+    };
+    v.faint_bg_color = th().card;
+    v.override_text_color = Some(th().text);
+    v.hyperlink_color = th().accent;
+    v.selection.bg_fill = th().accent_dim;
+    v.selection.stroke = Stroke::new(1.0, th().accent);
     let r = Rounding::same(8.0);
     for w in [
         &mut v.widgets.noninteractive,
@@ -128,14 +131,23 @@ fn setup_style(ctx: &egui::Context) {
     ] {
         w.rounding = r;
     }
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, CARD_EDGE);
-    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(0x2a, 0x30, 0x3c);
-    v.widgets.inactive.bg_fill = Color32::from_rgb(0x2a, 0x30, 0x3c);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x35, 0x3c, 0x4a);
-    v.widgets.hovered.bg_fill = Color32::from_rgb(0x35, 0x3c, 0x4a);
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
-    v.widgets.active.weak_bg_fill = ACCENT_DIM;
-    v.widgets.active.bg_fill = ACCENT_DIM;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, th().card_edge);
+    v.widgets.inactive.weak_bg_fill = t.widget;
+    v.widgets.inactive.bg_fill = t.widget;
+    v.widgets.hovered.weak_bg_fill = t.widget_hover;
+    v.widgets.hovered.bg_fill = t.widget_hover;
+    for w in [
+        &mut v.widgets.noninteractive,
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+    ] {
+        w.fg_stroke.color = t.text;
+    }
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, th().accent);
+    v.widgets.active.weak_bg_fill = th().accent_dim;
+    v.widgets.active.bg_fill = th().accent_dim;
     ctx.set_visuals(v);
     ctx.style_mut(|s| {
         s.spacing.item_spacing = Vec2::new(10.0, 8.0);
@@ -157,13 +169,13 @@ fn setup_style(ctx: &egui::Context) {
 /// A rounded panel with a title.
 fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::none()
-        .fill(CARD)
-        .stroke(Stroke::new(1.0, CARD_EDGE))
+        .fill(th().card)
+        .stroke(Stroke::new(1.0, th().card_edge))
         .rounding(12.0)
         .inner_margin(16.0)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).size(17.0).strong().color(TEXT));
+            ui.label(RichText::new(title).size(17.0).strong().color(th().text));
             ui.add_space(6.0);
             add(ui)
         })
@@ -182,7 +194,7 @@ fn chip(ui: &mut egui::Ui, color: Color32, text: &str) {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let (r, p) = ui.allocate_painter(Vec2::splat(8.0), Sense::hover());
                 p.circle_filled(r.rect.center(), 4.0, color);
-                ui.label(RichText::new(text).size(13.5).color(TEXT));
+                ui.label(RichText::new(text).size(13.5).color(th().text));
             });
         });
 }
@@ -193,7 +205,7 @@ fn primary_button(ui: &mut egui::Ui, text: &str, color: Color32, width: f32) -> 
             RichText::new(text)
                 .size(16.0)
                 .strong()
-                .color(Color32::BLACK),
+                .color(th().on_accent),
         )
         .fill(color)
         .rounding(10.0)
@@ -202,7 +214,7 @@ fn primary_button(ui: &mut egui::Ui, text: &str, color: Color32, width: f32) -> 
 }
 
 fn hint(ui: &mut egui::Ui, text: impl Into<String>) {
-    ui.label(RichText::new(text.into()).size(13.0).color(MUTED));
+    ui.label(RichText::new(text.into()).size(13.0).color(th().muted));
 }
 
 fn binding_text(cfg: &Config, action: Action) -> Option<String> {
@@ -215,9 +227,9 @@ fn binding_text(cfg: &Config, action: Action) -> Option<String> {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if !self.styled {
+        if self.styled != Some(theme::index()) {
             setup_style(ctx);
-            self.styled = true;
+            self.styled = Some(theme::index());
         }
         if let Some((t, action)) = self.delayed {
             if t.elapsed() >= BUTTON_DELAY {
@@ -240,7 +252,7 @@ impl eframe::App for App {
         egui::TopBottomPanel::top("top")
             .frame(
                 egui::Frame::none()
-                    .fill(PANEL)
+                    .fill(th().panel)
                     .inner_margin(egui::Margin::symmetric(18.0, 12.0)),
             )
             .show(ctx, |ui| self.top_bar(ui, hz));
@@ -250,7 +262,7 @@ impl eframe::App for App {
             .resizable(false)
             .frame(
                 egui::Frame::none()
-                    .fill(PANEL)
+                    .fill(th().panel)
                     .inner_margin(egui::Margin::symmetric(12.0, 16.0)),
             )
             .show(ctx, |ui| {
@@ -258,10 +270,10 @@ impl eframe::App for App {
                     let selected = self.page == page;
                     let text = RichText::new(format!("{}  {}", page.icon(), page.label()))
                         .size(16.0)
-                        .color(if selected { ACCENT } else { TEXT });
+                        .color(if selected { th().accent } else { th().text });
                     let b = egui::Button::new(text)
                         .fill(if selected {
-                            ACCENT_DIM.gamma_multiply(0.6)
+                            th().accent_dim.gamma_multiply(0.6)
                         } else {
                             Color32::TRANSPARENT
                         })
@@ -278,7 +290,7 @@ impl eframe::App for App {
             });
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(BG).inner_margin(18.0))
+            .frame(egui::Frame::none().fill(th().bg).inner_margin(18.0))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| match self.page {
                     Page::Overview => self.page_overview(ui, &mut cfg),
@@ -296,6 +308,7 @@ impl eframe::App for App {
                 cfg.hotkeys = live.hotkeys.clone();
             }
             *state.opentrack_addr.lock().unwrap() = cfg.opentrack_addr.clone();
+            cfg.apply_globals();
             *live = cfg;
             drop(live);
             state.pointer_flags.dirty.store(true, Ordering::Release);
@@ -308,44 +321,68 @@ impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui, hz: f64) {
         let state = &self.state;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("HoTGirl").size(24.0).strong().color(TEXT));
-            ui.label(RichText::new("head tracker").size(15.0).color(MUTED));
+            ui.label(
+                RichText::new("HoTGirl")
+                    .size(24.0)
+                    .strong()
+                    .color(th().text),
+            );
+            ui.label(RichText::new("head tracker").size(15.0).color(th().muted));
             ui.add_space(16.0);
             let stale = state.is_stale(&state.epoch);
             let phone = state.phone_addr.lock().unwrap().is_some();
             if !phone {
-                chip(ui, BAD, "Telefono non collegato");
+                chip(
+                    ui,
+                    th().bad,
+                    tr("Telefono non collegato", "Phone not connected"),
+                );
             } else if stale {
-                chip(ui, WARN, "Telefono: nessun dato");
+                chip(ui, th().warn, tr("Telefono: nessun dato", "Phone: no data"));
             } else {
-                chip(ui, GOOD, &format!("Telefono · {hz:.0} Hz"));
+                chip(
+                    ui,
+                    th().good,
+                    &trf!("Telefono · {hz:.0} Hz", "Phone · {hz:.0} Hz"),
+                );
             }
             let on = state.pointer_flags.enabled.load(Ordering::Acquire);
             chip(
                 ui,
-                if on { ACCENT } else { MUTED },
-                if on { "Mouse attivo" } else { "Mouse spento" },
+                if on { th().accent } else { th().muted },
+                if on {
+                    tr("Mouse attivo", "Mouse on")
+                } else {
+                    tr("Mouse spento", "Mouse off")
+                },
             );
             let ps = state.pointer.lock().unwrap();
             let (n, total) = (ps.cals.len(), ps.monitors.len());
             chip(
                 ui,
                 if n == 0 {
-                    BAD
+                    th().bad
                 } else if n < total {
-                    WARN
+                    th().warn
                 } else {
-                    GOOD
+                    th().good
                 },
-                &format!("{n}/{total} monitor calibrati"),
+                &trf!(
+                    "{n}/{total} monitor calibrati",
+                    "{n}/{total} monitors calibrated"
+                ),
             );
             chip(
                 ui,
-                if ps.anchor.is_some() { GOOD } else { MUTED },
                 if ps.anchor.is_some() {
-                    "Adesivo registrato"
+                    th().good
                 } else {
-                    "Adesivo mancante"
+                    th().muted
+                },
+                if ps.anchor.is_some() {
+                    tr("Adesivo registrato", "Sticker recorded")
+                } else {
+                    tr("Adesivo mancante", "No sticker")
                 },
             );
         });
@@ -358,20 +395,23 @@ impl App {
         let clicked = if on {
             primary_button(
                 ui,
-                "●  Mouse con la testa ATTIVO",
-                ACCENT,
+                tr("●  Mouse con la testa ATTIVO", "●  Head mouse ON"),
+                th().accent,
                 ui.available_width(),
             )
             .clicked()
         } else {
             ui.add(
                 egui::Button::new(
-                    RichText::new("○  Mouse con la testa spento: clicca per attivare")
-                        .size(16.0)
-                        .color(TEXT),
+                    RichText::new(tr(
+                        "○  Mouse con la testa spento: clicca per attivare",
+                        "○  Head mouse off: click to turn on",
+                    ))
+                    .size(16.0)
+                    .color(th().text),
                 )
-                .fill(Color32::from_rgb(0x2a, 0x30, 0x3c))
-                .stroke(Stroke::new(1.0, Color32::from_rgb(0x44, 0x4b, 0x5a)))
+                .fill(th().widget)
+                .stroke(Stroke::new(1.0, th().card_edge))
                 .rounding(10.0)
                 .min_size(Vec2::new(ui.available_width(), 40.0)),
             )
@@ -381,21 +421,24 @@ impl App {
             run_action(&self.state, Action::ToggleMouse);
         }
         if let Some(k) = binding_text(cfg, Action::ToggleMouse) {
-            hint(ui, format!("Da qualunque finestra: {k}"));
+            hint(
+                ui,
+                trf!("Da qualunque finestra: {k}", "From any window: {k}"),
+            );
         }
     }
 
     fn page_overview(&mut self, ui: &mut egui::Ui, cfg: &mut Config) {
-        card(ui, "Mouse", |ui| {
+        card(ui, tr("Mouse", "Mouse"), |ui| {
             self.mouse_toggle(ui, cfg);
             let ps = self.state.pointer.lock().unwrap();
-            ui.label(format!("Stato: {}", ps.status));
+            ui.label(trf!("Stato: {}", "Status: {}", ps.status));
             if !ps.last_message.is_empty() {
-                ui.label(RichText::new(&ps.last_message).color(ACCENT));
+                ui.label(RichText::new(&ps.last_message).color(th().accent));
             }
         });
         ui.add_space(10.0);
-        card(ui, "Desktop", |ui| {
+        card(ui, tr("Desktop", "Desktop"), |ui| {
             let sel = self.calibration.monitor;
             if let Some(i) = self.desktop_map(ui, Some(sel), false) {
                 self.calibration.monitor = i;
@@ -403,15 +446,15 @@ impl App {
         });
         ui.add_space(10.0);
         ui.columns(2, |cols| {
-            card(&mut cols[0], "Testa", |ui| self.pose_view(ui));
-            card(&mut cols[1], "Azioni rapide", |ui| {
+            card(&mut cols[0], tr("Testa", "Head"), |ui| self.pose_view(ui));
+            card(&mut cols[1], tr("Azioni rapide", "Quick actions"), |ui| {
                 let delayed = self.delayed.map(|d| d.1);
                 for (action, text) in [
-                    (Action::Reanchor, "Riancora sull'adesivo"),
-                    (Action::SetSticker, "Registra l'adesivo"),
+                    (Action::Reanchor, Action::Reanchor.label()),
+                    (Action::SetSticker, Action::SetSticker.label()),
                 ] {
                     let label = if delayed == Some(action) {
-                        "Ora punta l'adesivo…".to_string()
+                        tr("Ora punta l'adesivo…", "Now point at the sticker…").to_string()
                     } else {
                         text.to_string()
                     };
@@ -422,16 +465,23 @@ impl App {
                 }
                 hint(
                     ui,
-                    format!(
+                    trf!(
                         "Dopo il clic hai {:.1} s per puntare l'adesivo. Coi tasti rapidi: {} e {}.",
+                        "After the click you have {:.1} s to point at the sticker. With hotkeys: {} and {}.",
                         BUTTON_DELAY.as_secs_f32(),
                         binding_text(cfg, Action::Reanchor).unwrap_or("—".into()),
                         binding_text(cfg, Action::SetSticker).unwrap_or("—".into())
                     ),
                 );
                 ui.add_space(4.0);
-                ui.checkbox(&mut cfg.filter_enabled, "Filtro anti-tremolio");
-                ui.checkbox(&mut cfg.pause_on_mouse, "Pausa quando usi il mouse vero");
+                ui.checkbox(
+                    &mut cfg.filter_enabled,
+                    tr("Filtro anti-tremolio", "Anti-jitter filter"),
+                );
+                ui.checkbox(
+                    &mut cfg.pause_on_mouse,
+                    tr("Pausa quando usi il mouse vero", "Pause while you use the real mouse"),
+                );
             });
         });
     }
@@ -442,8 +492,11 @@ impl App {
         let monitors = ps.monitors.clone();
         if monitors.is_empty() {
             ui.colored_label(
-                WARN,
-                "Monitor non rilevati: serve kscreen-doctor (KDE Plasma).",
+                th().warn,
+                tr(
+                    "Monitor non rilevati: serve kscreen-doctor (KDE Plasma).",
+                    "Monitors not found: kscreen-doctor is needed (KDE Plasma).",
+                ),
             );
             return None;
         }
@@ -470,42 +523,50 @@ impl App {
             let cal = ps.cals.iter().find(|c| c.monitor.name == m.name);
             let is_sel = pick && selected == Some(i);
             let fill = if cal.is_some() {
-                ACCENT_DIM.gamma_multiply(0.7)
+                th().accent_dim.gamma_multiply(0.7)
             } else {
-                CARD_EDGE
+                th().card_edge
             };
             painter.rect_filled(r, 10.0, fill);
             let stroke = if is_sel {
-                Stroke::new(3.0, ACCENT)
+                Stroke::new(3.0, th().accent)
             } else if resp.hovered() && pick && r.contains(resp.hover_pos().unwrap_or_default()) {
-                Stroke::new(2.0, MUTED)
+                Stroke::new(2.0, th().muted)
             } else {
-                Stroke::new(1.0, Color32::from_rgb(0x44, 0x4b, 0x5a))
+                Stroke::new(1.0, th().muted.gamma_multiply(0.5))
             };
             painter.rect_stroke(r, 10.0, stroke);
             // Bezel sticker mark.
             painter.circle_filled(
                 Pos2::new(r.center().x, r.min.y + 1.0),
                 3.5,
-                if ps.anchor.is_some() { GOOD } else { MUTED },
+                if ps.anchor.is_some() {
+                    th().good
+                } else {
+                    th().muted
+                },
             );
             painter.text(
                 r.center() - Vec2::new(0.0, 12.0),
                 Align2::CENTER_CENTER,
                 &m.name,
                 FontId::proportional(16.0),
-                TEXT,
+                th().text,
             );
             let sub = match cal {
-                Some(c) => format!("calibrato · {:.1}°", c.rms_deg),
-                None => "da calibrare".into(),
+                Some(c) => trf!("calibrato · {:.1}°", "calibrated · {:.1}°", c.rms_deg),
+                None => tr("da calibrare", "not calibrated").into(),
             };
             painter.text(
                 r.center() + Vec2::new(0.0, 12.0),
                 Align2::CENTER_CENTER,
                 sub,
                 FontId::proportional(13.0),
-                if cal.is_some() { ACCENT } else { MUTED },
+                if cal.is_some() {
+                    th().accent
+                } else {
+                    th().muted
+                },
             );
             if resp.clicked() && r.contains(resp.interact_pointer_pos().unwrap_or_default()) {
                 clicked = Some(i);
@@ -513,7 +574,7 @@ impl App {
         }
         if let Some(p) = ps.last_point {
             if self.state.pointer_flags.enabled.load(Ordering::Acquire) {
-                painter.circle_stroke(to(p[0], p[1]), 6.0, Stroke::new(2.5, ACCENT));
+                painter.circle_stroke(to(p[0], p[1]), 6.0, Stroke::new(2.5, th().accent));
             }
         }
         if pick {
@@ -529,16 +590,16 @@ impl App {
             let (resp, p) = ui.allocate_painter(Vec2::splat(130.0), Sense::hover());
             let c = resp.rect.center();
             let rad = 60.0;
-            p.circle_filled(c, rad, Color32::from_rgb(0x14, 0x17, 0x1d));
-            p.circle_stroke(c, rad, Stroke::new(1.0, CARD_EDGE));
-            p.circle_stroke(c, rad / 2.0, Stroke::new(1.0, CARD_EDGE));
+            p.circle_filled(c, rad, th().widget.gamma_multiply(0.6));
+            p.circle_stroke(c, rad, Stroke::new(1.0, th().card_edge));
+            p.circle_stroke(c, rad / 2.0, Stroke::new(1.0, th().card_edge));
             p.line_segment(
                 [c - Vec2::new(rad, 0.0), c + Vec2::new(rad, 0.0)],
-                Stroke::new(1.0, CARD_EDGE),
+                Stroke::new(1.0, th().card_edge),
             );
             p.line_segment(
                 [c - Vec2::new(0.0, rad), c + Vec2::new(0.0, rad)],
-                Stroke::new(1.0, CARD_EDGE),
+                Stroke::new(1.0, th().card_edge),
             );
             // ±45° to the edge; yaw left = left, pitch up = up.
             let k = rad / 45.0;
@@ -548,8 +609,8 @@ impl App {
             );
             let roll = (pose.roll_deg as f32).to_radians();
             let d = Vec2::new(roll.cos(), -roll.sin()) * 14.0;
-            p.line_segment([dot - d, dot + d], Stroke::new(2.0, ACCENT));
-            p.circle_filled(dot, 5.0, ACCENT);
+            p.line_segment([dot - d, dot + d], Stroke::new(2.0, th().accent));
+            p.circle_filled(dot, 5.0, th().accent);
             ui.vertical(|ui| {
                 for (name, v) in [
                     ("Yaw", pose.yaw_deg),
@@ -557,7 +618,7 @@ impl App {
                     ("Roll", pose.roll_deg),
                 ] {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(name).color(MUTED));
+                        ui.label(RichText::new(name).color(th().muted));
                         ui.label(
                             RichText::new(format!("{:+7.1}°", v + 0.0))
                                 .monospace()
@@ -570,28 +631,41 @@ impl App {
     }
 
     fn page_calibration(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, cfg: &mut Config) {
-        card(ui, "1 · Scegli il monitor", |ui| {
-            hint(
+        card(
+            ui,
+            tr("1 · Scegli il monitor", "1 · Pick the monitor"),
+            |ui| {
+                hint(
                 ui,
-                "Clicca il monitor da calibrare, poi sposta questa finestra su quel monitor.",
+                tr(
+                    "Clicca il monitor da calibrare, poi sposta questa finestra su quel monitor.",
+                    "Click the monitor to calibrate, then move this window to that monitor.",
+                ),
             );
-            if let Some(i) = self.desktop_map(ui, Some(self.calibration.monitor), true) {
-                self.calibration.monitor = i;
-            }
-            ui.horizontal(|ui| {
-                ui.label("Diagonale");
-                ui.add(
-                    egui::DragValue::new(&mut cfg.diagonal_in)
-                        .range(10.0..=60.0)
-                        .speed(0.5)
-                        .suffix(" pollici"),
-                );
-                ui.add_space(12.0);
-                ui.checkbox(&mut cfg.dense_grid, "Griglia 4×4 (17 punti, più precisa)");
-            });
-        });
+                if let Some(i) = self.desktop_map(ui, Some(self.calibration.monitor), true) {
+                    self.calibration.monitor = i;
+                }
+                ui.horizontal(|ui| {
+                    ui.label(tr("Diagonale", "Diagonal"));
+                    ui.add(
+                        egui::DragValue::new(&mut cfg.diagonal_in)
+                            .range(10.0..=60.0)
+                            .speed(0.5)
+                            .suffix(tr(" pollici", " inches")),
+                    );
+                    ui.add_space(12.0);
+                    ui.checkbox(
+                        &mut cfg.dense_grid,
+                        tr(
+                            "Griglia 4×4 (17 punti, più precisa)",
+                            "4×4 grid (17 points, more accurate)",
+                        ),
+                    );
+                });
+            },
+        );
         ui.add_space(10.0);
-        card(ui, "2 · Calibra", |ui| {
+        card(ui, tr("2 · Calibra", "2 · Calibrate"), |ui| {
             let ps = self.state.pointer.lock().unwrap();
             let name = ps
                 .monitors
@@ -601,39 +675,48 @@ impl App {
             let others = ps.cals.iter().any(|c| c.monitor.name != name);
             drop(ps);
             if others {
-                hint(ui, "Altri monitor sono già calibrati: questo userà lo stesso riferimento (niente ricentra).");
+                hint(ui, tr("Altri monitor sono già calibrati: questo userà lo stesso riferimento (niente ricentra).", "Other monitors are already calibrated: this one uses the same reference (no recentering)."));
             } else {
                 hint(
                     ui,
-                    "È il primo monitor: il punto centrale fa anche da ricentra.",
+                    tr(
+                        "È il primo monitor: il punto centrale fa anche da ricentra.",
+                        "This is the first monitor: the center point also recenters.",
+                    ),
                 );
             }
             if primary_button(
                 ui,
-                &format!("Avvia la calibrazione di {name}"),
-                ACCENT,
+                &trf!(
+                    "Avvia la calibrazione di {name}",
+                    "Start calibrating {name}"
+                ),
+                th().accent,
                 ui.available_width(),
             )
             .clicked()
             {
                 self.calibration.start(ctx, &self.state);
             }
-            hint(ui, "Punta il naso su ogni bersaglio e premi Spazio. Alla fine: S registra l'adesivo, T test, D deriva, Esc esce.");
+            hint(ui, tr("Punta il naso su ogni bersaglio e premi Spazio. Alla fine: S registra l'adesivo, T test, D deriva, Esc esce.", "Point your nose at each target and press Space. At the end: S records the sticker, T test, D drift, Esc exits."));
         });
         ui.add_space(10.0);
-        card(ui, "Monitor calibrati", |ui| {
+        card(ui, tr("Monitor calibrati", "Calibrated monitors"), |ui| {
             let mut ps = self.state.pointer.lock().unwrap();
             if ps.cals.is_empty() {
-                hint(ui, "Nessuno.");
+                hint(ui, tr("Nessuno.", "None."));
             }
             let mut remove = None;
             for (i, c) in ps.cals.iter().enumerate() {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&c.monitor.name).strong());
-                    ui.label(format!("modello {}", c.calibration.model.label()));
-                    ui.label(RichText::new(format!("errore RMS {:.1}°", c.rms_deg)).color(ACCENT));
+                    ui.label(trf!("modello {}", "model {}", c.calibration.model.label()));
+                    ui.label(
+                        RichText::new(trf!("errore RMS {:.1}°", "RMS error {:.1}°", c.rms_deg))
+                            .color(th().accent),
+                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("Elimina").clicked() {
+                        if ui.small_button(tr("Elimina", "Delete")).clicked() {
                             remove = Some(i);
                         }
                     });
@@ -652,7 +735,13 @@ impl App {
             }
             if !ps.cals.is_empty() {
                 ui.add_space(4.0);
-                if ui.button("Cancella tutte le calibrazioni").clicked() {
+                if ui
+                    .button(tr(
+                        "Cancella tutte le calibrazioni",
+                        "Clear all calibrations",
+                    ))
+                    .clicked()
+                {
                     ps.clear_calibrations();
                     self.state
                         .pointer_flags
@@ -661,20 +750,26 @@ impl App {
                 }
             }
             if let Some(path) = &self.calibration.log_path {
-                hint(ui, format!("Registro dell'ultima calibrazione: {path}"));
+                hint(
+                    ui,
+                    trf!(
+                        "Registro dell'ultima calibrazione: {path}",
+                        "Log of the last calibration: {path}"
+                    ),
+                );
             }
         });
     }
 
     fn page_hotkeys(&mut self, ui: &mut egui::Ui, cfg: &mut Config) {
         let capturing = *self.state.hotkey_capture.lock().unwrap();
-        card(ui, "Tasti rapidi globali", |ui| {
-            hint(ui, "Funzionano da qualunque finestra. Clicca + e premi la nuova combinazione (Esc annulla).");
+        card(ui, tr("Tasti rapidi globali", "Global hotkeys"), |ui| {
+            hint(ui, tr("Funzionano da qualunque finestra. Clicca + e premi la nuova combinazione (Esc annulla).", "They work from any window. Click + and press the new combination (Esc cancels)."));
             ui.add_space(6.0);
             let mut cancel_capture = false;
             for entry in cfg.hotkeys.iter_mut() {
                 egui::Frame::none()
-                    .fill(Color32::from_rgb(0x19, 0x1d, 0x25))
+                    .fill(th().widget.gamma_multiply(0.5))
                     .rounding(10.0)
                     .inner_margin(10.0)
                     .show(ui, |ui| {
@@ -686,13 +781,22 @@ impl App {
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if capturing == Some(entry.action) {
-                                    if ui.button("Annulla").clicked() {
+                                    if ui.button(tr("Annulla", "Cancel")).clicked() {
                                         cancel_capture = true;
                                     }
-                                    ui.label(RichText::new("Premi la combinazione…").color(ACCENT));
+                                    ui.label(
+                                        RichText::new(tr(
+                                            "Premi la combinazione…",
+                                            "Press the combination…",
+                                        ))
+                                        .color(th().accent),
+                                    );
                                 } else if ui
                                     .button("+")
-                                    .on_hover_text("Aggiungi una combinazione")
+                                    .on_hover_text(tr(
+                                        "Aggiungi una combinazione",
+                                        "Add a combination",
+                                    ))
                                     .clicked()
                                 {
                                     *self.state.hotkey_capture.lock().unwrap() = Some(entry.action);
@@ -702,8 +806,11 @@ impl App {
                                     let t =
                                         RichText::new(format!("{}  ×", b.display())).monospace();
                                     if ui
-                                        .add(egui::Button::new(t).fill(ACCENT_DIM))
-                                        .on_hover_text("Clicca per rimuovere")
+                                        .add(egui::Button::new(t).fill(th().accent_dim))
+                                        .on_hover_text(tr(
+                                            "Clicca per rimuovere",
+                                            "Click to remove",
+                                        ))
                                         .clicked()
                                     {
                                         remove = Some(i);
@@ -713,7 +820,10 @@ impl App {
                                     entry.bindings.remove(i);
                                 }
                                 if entry.bindings.is_empty() && capturing != Some(entry.action) {
-                                    ui.label(RichText::new("nessun tasto").color(MUTED));
+                                    ui.label(
+                                        RichText::new(tr("nessun tasto", "no key"))
+                                            .color(th().muted),
+                                    );
                                 }
                             });
                         });
@@ -724,14 +834,21 @@ impl App {
                 *self.state.hotkey_capture.lock().unwrap() = None;
             }
             ui.add_space(6.0);
-            if ui.button("Ripristina i tasti predefiniti").clicked() {
+            if ui
+                .button(tr(
+                    "Ripristina i tasti predefiniti",
+                    "Restore default hotkeys",
+                ))
+                .clicked()
+            {
                 cfg.hotkeys = hotkeys::defaults();
             }
             let f = &self.state.pointer_flags;
             hint(
                 ui,
-                format!(
+                trf!(
                     "Letti da {} tastiere. Se un tasto non risponde, controlla di essere nel gruppo «input».",
+                    "Read from {} keyboards. If a key does nothing, check that you are in the \"input\" group.",
                     f.keyboards.load(Ordering::Relaxed)
                 ),
             );
@@ -739,54 +856,112 @@ impl App {
     }
 
     fn page_options(&mut self, ui: &mut egui::Ui, cfg: &mut Config) {
-        card(ui, "Cursore", |ui| {
-            ui.checkbox(&mut cfg.filter_enabled, "Filtro anti-tremolio (1€)");
+        card(ui, tr("Aspetto e lingua", "Look and language"), |ui| {
             ui.horizontal(|ui| {
-                ui.label("Stabilità da fermo");
-                ui.add(
-                    egui::Slider::new(&mut cfg.filter_min_cutoff, 0.1..=5.0)
-                        .logarithmic(true)
-                        .suffix(" Hz"),
-                );
+                ui.label(tr("Tema", "Theme"));
+                egui::ComboBox::from_id_salt("theme")
+                    .selected_text(theme::THEMES[theme::index()].name())
+                    .show_ui(ui, |ui| {
+                        for t in &theme::THEMES {
+                            if ui.selectable_label(cfg.theme == t.id, t.name()).clicked() {
+                                cfg.theme = t.id.into();
+                            }
+                        }
+                    });
+                ui.add_space(16.0);
+                ui.label(tr("Lingua", "Language"));
+                for (code, name) in LANGUAGES {
+                    if ui.selectable_label(cfg.language == code, name).clicked() {
+                        cfg.language = code.into();
+                    }
+                }
             });
-            hint(ui, "Più basso = cursore più fermo quando la testa è ferma, ma più lento nei piccoli movimenti.");
-            ui.horizontal(|ui| {
-                ui.label("Reattività nei movimenti");
-                ui.add(egui::Slider::new(&mut cfg.filter_beta, 0.0..=0.1));
+            // Theme swatches: click to pick.
+            ui.horizontal_wrapped(|ui| {
+                for t in &theme::THEMES {
+                    let (r, p) = ui.allocate_painter(Vec2::new(92.0, 46.0), Sense::click());
+                    let rect = r.rect;
+                    p.rect_filled(rect, 8.0, t.bg);
+                    p.rect_filled(
+                        Rect::from_min_size(rect.min + Vec2::new(8.0, 8.0), Vec2::new(46.0, 14.0)),
+                        4.0,
+                        t.card,
+                    );
+                    p.circle_filled(rect.min + Vec2::new(72.0, 15.0), 7.0, t.accent);
+                    p.text(
+                        rect.min + Vec2::new(8.0, 32.0),
+                        Align2::LEFT_CENTER,
+                        t.name(),
+                        FontId::proportional(11.5),
+                        t.text,
+                    );
+                    let sel = cfg.theme == t.id;
+                    p.rect_stroke(
+                        rect,
+                        8.0,
+                        if sel {
+                            Stroke::new(2.5, th().accent)
+                        } else {
+                            Stroke::new(1.0, th().card_edge)
+                        },
+                    );
+                    if r.clicked() {
+                        cfg.theme = t.id.into();
+                    }
+                }
             });
-            hint(
-                ui,
-                "Più alto = meno ritardo quando giri la testa velocemente.",
-            );
-            ui.add_space(6.0);
-            ui.checkbox(&mut cfg.pause_on_mouse, "Pausa quando usi il mouse vero");
-            ui.horizontal(|ui| {
-                ui.label("La testa riprende dopo una rotazione di");
-                ui.add(egui::Slider::new(&mut cfg.resume_deg, 1.0..=15.0).suffix("°"));
-            });
-            ui.checkbox(
-                &mut cfg.mouse_on_at_start,
-                "Attiva il mouse all'avvio se le calibrazioni sono ripristinate",
-            );
         });
         ui.add_space(10.0);
-        card(ui, "Montaggio del telefono", |ui| {
+        self.filter_card(ui, cfg);
+        ui.add_space(10.0);
+        self.rate_card(ui, cfg);
+        ui.add_space(10.0);
+        card(
+            ui,
+            tr("Mouse vero e avvio", "Real mouse and startup"),
+            |ui| {
+                ui.checkbox(
+                    &mut cfg.pause_on_mouse,
+                    tr(
+                        "Pausa quando usi il mouse vero",
+                        "Pause while you use the real mouse",
+                    ),
+                );
+                ui.horizontal(|ui| {
+                    ui.label(tr(
+                        "La testa riprende dopo una rotazione di",
+                        "The head takes over again after turning by",
+                    ));
+                    ui.add(egui::Slider::new(&mut cfg.resume_deg, 1.0..=15.0).suffix("°"));
+                });
+                ui.checkbox(
+                    &mut cfg.mouse_on_at_start,
+                    tr(
+                        "Attiva il mouse all'avvio se le calibrazioni sono ripristinate",
+                        "Turn the mouse on at startup when calibrations are restored",
+                    ),
+                );
+            },
+        );
+        ui.add_space(10.0);
+        card(ui, tr("Montaggio del telefono", "Phone mounting"), |ui| {
             let state = &self.state;
             let current = state.head.lock().unwrap().forward();
             let mut selected = current;
             ui.horizontal(|ui| {
                 egui::ComboBox::from_id_salt("forward_axis")
-                    .selected_text(selected.label())
+                    .selected_text(axis_label(selected))
                     .show_ui(ui, |ui| {
                         for axis in ForwardAxis::ALL {
-                            ui.selectable_value(&mut selected, axis, axis.label());
+                            ui.selectable_value(&mut selected, axis, axis_label(axis));
                         }
                     });
-                let red = egui::Button::new(RichText::new("Ricentra").color(BAD))
-                    .stroke(Stroke::new(1.0, BAD));
+                let red =
+                    egui::Button::new(RichText::new(tr("Ricentra", "Recenter")).color(th().bad))
+                        .stroke(Stroke::new(1.0, th().bad));
                 if ui
                     .add(red)
-                    .on_hover_text("Cancella le calibrazioni")
+                    .on_hover_text(tr("Cancella le calibrazioni", "Clears the calibrations"))
                     .clicked()
                 {
                     run_action(state, Action::Recenter);
@@ -799,112 +974,390 @@ impl App {
             }
             hint(
                 ui,
-                "Cambiare montaggio o ricentrare cancella le calibrazioni.",
+                tr(
+                    "Cambiare montaggio o ricentrare cancella le calibrazioni.",
+                    "Changing the mounting or recentering clears the calibrations.",
+                ),
             );
         });
         ui.add_space(10.0);
-        card(ui, "opentrack (giochi)", |ui| {
+        card(ui, tr("opentrack (giochi)", "opentrack (games)"), |ui| {
             let state = &self.state;
             ui.horizontal(|ui| {
                 let mut enabled = state.opentrack_enabled.load(Ordering::Relaxed);
-                if ui.checkbox(&mut enabled, "Invia a opentrack").changed() {
+                if ui
+                    .checkbox(&mut enabled, tr("Invia a opentrack", "Send to opentrack"))
+                    .changed()
+                {
                     state.opentrack_enabled.store(enabled, Ordering::Relaxed);
                 }
                 ui.add(egui::TextEdit::singleline(&mut cfg.opentrack_addr).desired_width(180.0));
                 if cfg.opentrack_addr.parse::<SocketAddr>().is_err() {
-                    ui.colored_label(BAD, "indirizzo non valido");
+                    ui.colored_label(th().bad, tr("indirizzo non valido", "invalid address"));
                 }
             });
         });
         ui.add_space(10.0);
         if let Some(p) = persist::config_path() {
-            hint(ui, format!("Impostazioni salvate in {}", p.display()));
+            hint(
+                ui,
+                trf!(
+                    "Impostazioni salvate in {}",
+                    "Settings saved in {}",
+                    p.display()
+                ),
+            );
         }
+    }
+
+    /// Anti-jitter: presets, one slider, and what it does to the cursor now.
+    fn filter_card(&mut self, ui: &mut egui::Ui, cfg: &mut Config) {
+        card(ui, tr("Filtro anti-tremolio", "Anti-jitter filter"), |ui| {
+            hint(
+                ui,
+                tr(
+                    "La testa non sta mai perfettamente ferma: il filtro calma i piccoli tremolii quando punti qualcosa, e si fa da parte quando giri la testa in fretta. Più stabile = cursore più fermo ma un po' più «lento» a partire.",
+                    "Your head is never perfectly still: the filter calms small tremors while you point at something, and steps aside when you turn your head quickly. Steadier = a stiller cursor that is a bit slower to start moving.",
+                ),
+            );
+            ui.add_space(4.0);
+            ui.checkbox(&mut cfg.filter_enabled, tr("Filtro attivo", "Filter on"));
+            ui.add_enabled_ui(cfg.filter_enabled, |ui| {
+                if !cfg.filter_advanced {
+                    ui.horizontal(|ui| {
+                        for (it, en, v) in persist::FILTER_PRESETS {
+                            let sel = (cfg.filter_strength - v).abs() < 0.5;
+                            let b = egui::Button::new(
+                                RichText::new(tr(it, en)).color(if sel {
+                                    th().on_accent
+                                } else {
+                                    th().text
+                                }),
+                            )
+                            .fill(if sel { th().accent } else { th().widget })
+                            .min_size(Vec2::new(120.0, 32.0));
+                            if ui.add(b).clicked() {
+                                cfg.filter_strength = v;
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(tr("Reattivo", "Responsive"));
+                        ui.spacing_mut().slider_width = (ui.available_width() - 110.0).max(120.0);
+                        ui.add(
+                            egui::Slider::new(&mut cfg.filter_strength, 0.0..=100.0)
+                                .show_value(false),
+                        );
+                        ui.label(tr("Stabile", "Steady"));
+                    });
+                }
+                // Live effect, measured on the cursor.
+                let jitter = self.state.pointer.lock().unwrap().jitter;
+                let on = self.state.pointer_flags.enabled.load(Ordering::Acquire);
+                match (on, jitter) {
+                    (true, Some((raw, filtered))) => {
+                        ui.horizontal(|ui| {
+                            ui.label(tr("Tremolio adesso:", "Jitter now:"));
+                            ui.label(
+                                RichText::new(trf!("{raw:.1} px senza filtro", "{raw:.1} px unfiltered"))
+                                    .color(th().muted),
+                            );
+                            ui.label("→");
+                            ui.label(
+                                RichText::new(trf!("{filtered:.1} px col filtro", "{filtered:.1} px filtered"))
+                                    .strong()
+                                    .color(th().accent),
+                            );
+                        });
+                        hint(
+                            ui,
+                            tr(
+                                "Tieni la testa ferma su un punto per leggerlo: sotto 2-3 px il cursore sembra fermo.",
+                                "Hold your head still on a spot to read it: below 2-3 px the cursor looks still.",
+                            ),
+                        );
+                    }
+                    _ => hint(
+                        ui,
+                        tr(
+                            "Attiva il mouse con la testa per vedere qui quanto tremolio toglie il filtro.",
+                            "Turn the head mouse on to see here how much jitter the filter removes.",
+                        ),
+                    ),
+                }
+                egui::CollapsingHeader::new(tr("Avanzate", "Advanced"))
+                    .id_salt("filter_adv")
+                    .show(ui, |ui| {
+                        if ui
+                            .checkbox(
+                                &mut cfg.filter_advanced,
+                                tr(
+                                    "Imposta a mano i parametri del filtro 1€",
+                                    "Set the 1€ filter parameters by hand",
+                                ),
+                            )
+                            .changed()
+                            && cfg.filter_advanced
+                        {
+                            let (c, b) = persist::strength_params(cfg.filter_strength);
+                            cfg.filter_min_cutoff = c;
+                            cfg.filter_beta = b;
+                        }
+                        ui.add_enabled_ui(cfg.filter_advanced, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(tr("Taglio minimo", "Min cutoff"));
+                                ui.add(
+                                    egui::Slider::new(&mut cfg.filter_min_cutoff, 0.05..=5.0)
+                                        .logarithmic(true)
+                                        .suffix(" Hz"),
+                                );
+                            });
+                            hint(ui, tr(
+                                "Più basso = più fermo quando la testa è ferma.",
+                                "Lower = stiller when the head is still.",
+                            ));
+                            ui.horizontal(|ui| {
+                                ui.label("Beta");
+                                ui.add(
+                                    egui::Slider::new(&mut cfg.filter_beta, 0.0..=0.1)
+                                        .logarithmic(true)
+                                        .smallest_positive(0.0005),
+                                );
+                            });
+                            hint(ui, tr(
+                                "Più alto = meno ritardo nei movimenti veloci.",
+                                "Higher = less lag on fast movements.",
+                            ));
+                        });
+                        if !cfg.filter_advanced {
+                            let (c, b) = persist::strength_params(cfg.filter_strength);
+                            hint(
+                                ui,
+                                trf!(
+                                    "Valori attuali: taglio minimo {c:.2} Hz, beta {b:.4}",
+                                    "Current values: min cutoff {c:.2} Hz, beta {b:.4}",
+                                ),
+                            );
+                        }
+                    });
+            });
+        });
+    }
+
+    /// Phone sampling rate: presets with their battery cost.
+    fn rate_card(&mut self, ui: &mut egui::Ui, cfg: &mut Config) {
+        card(
+            ui,
+            tr("Frequenza del sensore (telefono)", "Sensor rate (phone)"),
+            |ui| {
+                hint(
+                    ui,
+                    tr(
+                        "Quante volte al secondo il telefono invia la posizione della testa. Più alta = cursore più fluido e meno ritardo, ma più batteria e calore sul telefono (sensore, Wi-Fi e processore lavorano di più).",
+                        "How many times per second the phone sends the head position. Higher = smoother cursor and less lag, but more battery and heat on the phone (sensor, Wi-Fi and processor work harder).",
+                    ),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    for (it, en, hz, _, _) in persist::RATE_PRESETS {
+                        let sel = cfg.sample_rate_hz == hz;
+                        let label = if hz == 0 {
+                            tr(it, en).to_string()
+                        } else {
+                            format!("{} · {hz} Hz", tr(it, en))
+                        };
+                        let b = egui::Button::new(RichText::new(label).color(if sel {
+                            th().on_accent
+                        } else {
+                            th().text
+                        }))
+                        .fill(if sel { th().accent } else { th().widget })
+                        .min_size(Vec2::new(130.0, 32.0));
+                        if ui.add(b).clicked() {
+                            cfg.sample_rate_hz = hz;
+                        }
+                    }
+                });
+                if let Some(p) = persist::RATE_PRESETS
+                    .iter()
+                    .find(|p| p.2 == cfg.sample_rate_hz)
+                {
+                    hint(ui, tr(p.3, p.4));
+                }
+                let mut custom = cfg.sample_rate_hz.max(1) as f64;
+                let max = cfg.sample_rate_hz == 0;
+                ui.horizontal(|ui| {
+                    ui.label(tr("Su misura", "Custom"));
+                    let resp = ui.add_enabled(
+                        !max,
+                        egui::Slider::new(&mut custom, 25.0..=200.0)
+                            .step_by(5.0)
+                            .suffix(" Hz"),
+                    );
+                    if resp.changed() {
+                        cfg.sample_rate_hz = custom as u32;
+                    }
+                });
+                // Battery: relative to the most frugal preset, rough.
+                let hz = if max { 240 } else { cfg.sample_rate_hz };
+                let level = (hz as f32 / 240.0).clamp(0.0, 1.0);
+                ui.horizontal(|ui| {
+                    ui.label(tr("Consumo batteria", "Battery use"));
+                    let (r, p) = ui.allocate_painter(Vec2::new(200.0, 14.0), Sense::hover());
+                    p.rect_filled(r.rect, 7.0, th().widget);
+                    let color = if level < 0.35 {
+                        th().good
+                    } else if level < 0.7 {
+                        th().warn
+                    } else {
+                        th().bad
+                    };
+                    let mut fill = r.rect;
+                    fill.set_width(r.rect.width() * level.max(0.08));
+                    p.rect_filled(fill, 7.0, color);
+                    ui.label(
+                        RichText::new(if level < 0.35 {
+                            tr("basso", "low")
+                        } else if level < 0.7 {
+                            tr("medio", "medium")
+                        } else {
+                            tr("alto", "high")
+                        })
+                        .color(color),
+                    );
+                });
+                let measured = self.rate.2;
+                hint(
+                    ui,
+                    trf!(
+                        "Ricevuti ora: {measured:.0} campioni/s. Il telefono applica la scelta entro un secondo (serve l'app aggiornata).",
+                        "Received now: {measured:.0} samples/s. The phone applies the choice within a second (needs the updated app).",
+                    ),
+                );
+            },
+        );
     }
 
     fn page_diagnostics(&mut self, ui: &mut egui::Ui, hz: f64) {
         let state = &self.state;
-        card(ui, "Telefono", |ui| {
+        card(ui, tr("Telefono", "Phone"), |ui| {
             let addr = *state.phone_addr.lock().unwrap();
             ui.horizontal(|ui| {
                 match addr {
-                    Some(a) => ui.label(format!("Collegato da {a}")),
-                    None => ui.label("In attesa del primo pacchetto"),
+                    Some(a) => ui.label(trf!("Collegato da {a}", "Connected from {a}")),
+                    None => ui.label(tr(
+                        "In attesa del primo pacchetto",
+                        "Waiting for the first packet",
+                    )),
                 };
                 if addr.is_some()
                     && ui
-                        .button("Dimentica telefono")
-                        .on_hover_text("Cancella anche le calibrazioni")
+                        .button(tr("Dimentica telefono", "Forget phone"))
+                        .on_hover_text(tr(
+                            "Cancella anche le calibrazioni",
+                            "Also clears the calibrations",
+                        ))
                         .clicked()
                 {
                     state.forget_phone();
                     state.pointer_flags.dirty.store(true, Ordering::Release);
                 }
             });
-            ui.label(format!("Frequenza: {hz:.0} campioni/s"));
+            ui.label(trf!(
+                "Frequenza: {hz:.0} campioni/s",
+                "Rate: {hz:.0} samples/s"
+            ));
         });
         ui.add_space(10.0);
-        card(ui, "Rete", |ui| {
+        card(ui, tr("Rete", "Network"), |ui| {
             let s = &state.stats;
             egui::Grid::new("stats")
                 .num_columns(2)
                 .spacing([24.0, 6.0])
                 .show(ui, |ui| {
                     for (k, v) in [
-                        ("Pacchetti validi", s.valid_packets.load(Ordering::Relaxed)),
-                        ("Non validi", s.invalid_packets.load(Ordering::Relaxed)),
                         (
-                            "Da altri mittenti",
+                            tr("Pacchetti validi", "Valid packets"),
+                            s.valid_packets.load(Ordering::Relaxed),
+                        ),
+                        (
+                            tr("Non validi", "Invalid"),
+                            s.invalid_packets.load(Ordering::Relaxed),
+                        ),
+                        (
+                            tr("Da altri mittenti", "From other senders"),
                             s.foreign_packets.load(Ordering::Relaxed),
                         ),
-                        ("Campioni", s.samples.load(Ordering::Relaxed)),
+                        (tr("Campioni", "Samples"), s.samples.load(Ordering::Relaxed)),
                         (
-                            "Fuori ordine scartati",
+                            tr("Fuori ordine scartati", "Out of order, dropped"),
                             s.late_samples.load(Ordering::Relaxed),
                         ),
                     ] {
-                        ui.label(RichText::new(k).color(MUTED));
+                        ui.label(RichText::new(k).color(th().muted));
                         ui.label(RichText::new(v.to_string()).monospace());
                         ui.end_row();
                     }
                 });
             let sync = state.clock_sync.lock().unwrap().clone();
             match (sync.offset_ns(), sync.best_rtt_ns()) {
-                (Some(offset), Some(rtt)) => ui.label(format!(
-                    "Offset orologi (telefono−PC): {:.3} ms · RTT minimo {:.2} ms",
-                    offset as f64 / 1e6,
-                    rtt as f64 / 1e6
+                (Some(offset), Some(rtt)) => {
+                    let (o, r) = (offset as f64 / 1e6, rtt as f64 / 1e6);
+                    ui.label(trf!(
+                        "Offset orologi (telefono−PC): {o:.3} ms · RTT minimo {r:.2} ms",
+                        "Clock offset (phone−PC): {o:.3} ms · min RTT {r:.2} ms",
+                    ))
+                }
+                _ => ui.label(tr(
+                    "Offset orologi: in attesa di pong",
+                    "Clock offset: waiting for a pong",
                 )),
-                _ => ui.label("Offset orologi: in attesa di pong"),
             };
             if let Some(sample) = state.buffer.lock().unwrap().latest() {
+                let q = sample.quat;
                 ui.label(
-                    RichText::new(format!(
+                    RichText::new(trf!(
                         "Ultimo quaternione ({:+.3}, {:+.3}, {:+.3}, {:+.3})",
-                        sample.quat[0], sample.quat[1], sample.quat[2], sample.quat[3]
+                        "Last quaternion ({:+.3}, {:+.3}, {:+.3}, {:+.3})",
+                        q[0],
+                        q[1],
+                        q[2],
+                        q[3]
                     ))
                     .monospace()
-                    .color(MUTED),
+                    .color(th().muted),
                 );
             }
         });
         ui.add_space(10.0);
-        card(ui, "Mouse", |ui| {
+        card(ui, tr("Mouse", "Mouse"), |ui| {
             let f = &state.pointer_flags;
             let ps = state.pointer.lock().unwrap();
-            ui.label(format!("Stato: {}", ps.status));
-            ui.label(format!(
-                "Tasti globali da {} tastiere · pausa da {} mouse",
+            ui.label(trf!("Stato: {}", "Status: {}", ps.status));
+            let (k, m) = (
                 f.keyboards.load(Ordering::Relaxed),
-                f.mice.load(Ordering::Relaxed)
+                f.mice.load(Ordering::Relaxed),
+            );
+            ui.label(trf!(
+                "Tasti globali da {k} tastiere · pausa da {m} mouse",
+                "Global hotkeys from {k} keyboards · pause from {m} mice",
             ));
             for m in &ps.monitors {
                 ui.label(
                     RichText::new(format!("{}: {}×{} in ({}, {})", m.name, m.w, m.h, m.x, m.y))
                         .monospace()
-                        .color(MUTED),
+                        .color(th().muted),
                 );
             }
         });
+    }
+}
+
+fn axis_label(a: ForwardAxis) -> &'static str {
+    match a {
+        ForwardAxis::ScreenOut => tr("Schermo in avanti", "Screen facing forward"),
+        ForwardAxis::ScreenIn => tr("Retro in avanti", "Back facing forward"),
+        ForwardAxis::Top => tr("Lato alto in avanti", "Top edge forward"),
+        ForwardAxis::Bottom => tr("Lato basso in avanti", "Bottom edge forward"),
     }
 }
