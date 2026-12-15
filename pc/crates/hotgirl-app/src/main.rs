@@ -215,9 +215,25 @@ impl eframe::App for App {
                         .range(10.0..=60.0)
                         .speed(0.5),
                 );
+                ui.checkbox(&mut self.calibration.dense_grid, "griglia 4×4 (17 punti)");
                 if ui.button("Calibrazione a schermo intero").clicked() {
                     self.calibration.start(ctx);
                 }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Filtro anti-tremolio: minimo");
+                ui.add(
+                    egui::DragValue::new(&mut self.calibration.filter_params.min_cutoff)
+                        .range(0.05..=10.0)
+                        .speed(0.05)
+                        .suffix(" Hz"),
+                );
+                ui.label("beta");
+                ui.add(
+                    egui::DragValue::new(&mut self.calibration.filter_params.beta)
+                        .range(0.0..=0.2)
+                        .speed(0.001),
+                );
             });
             ui.weak("Prima sposta questa finestra sul monitor da calibrare. Non usare Ricentra dopo la calibrazione.");
             if let Some(path) = &self.calibration.log_path {

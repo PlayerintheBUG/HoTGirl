@@ -86,16 +86,29 @@ cargo run -p spike-cursor   # richiede una sessione Wayland/KDE
 ## Calibrazione su un monitor (solo telefono)
 
 Nell'app PC: sposta la finestra sul monitor da calibrare, imposta i pollici e premi
-**Calibrazione a schermo intero**. Punta il naso su ognuno dei 9 bersagli e premi
-Spazio (il primo, al centro, fa anche da ricentra). Alla fine compaiono:
+**Calibrazione a schermo intero**. Punta il naso su ognuno dei 9 bersagli (17 con
+«griglia 4×4») e premi Spazio (il primo, al centro, fa anche da ricentra). Alla fine
+compaiono:
 
 - l'errore **su punti esclusi** (leave-one-out: ogni punto è previsto da un modello
-  che non l'ha visto), in gradi, pixel e mm, per due modelli:
-  A (8 parametri, solo omografia) e B (10, più la direzione del naso al ricentra);
-- un cerchio azzurro che segue il naso in tempo reale.
+  che non l'ha visto), in gradi, pixel e mm, per tre modelli:
+  A (8 parametri, solo omografia), B (10, più la direzione del naso al ricentra) e
+  C (11, monitor fisico e occhi che ruotano attorno al perno del collo). Viene usato
+  quello con l'errore quadratico medio (RMS) più basso, segnato con `*`;
+- un cerchio azzurro che segue il naso in tempo reale, passato nel filtro
+  anti-tremolio 1€ (il punto grigio è il valore senza filtro). I due parametri del
+  filtro si regolano nella finestra principale.
 
 Tasti: `T` test su bersagli casuali, `D` verifica deriva (ritorno al centro),
-`R` rifai, `L` punto live, `Esc` esci. Ogni misura finisce in
-`hotgirl-calib-<ora>.csv` nella cartella da cui si lancia l'app.
-Il modello assume la testa ferma in posizione: spostamenti del busto
+`S` registra l'adesivo, `A` riancora, `F` filtro sì/no, `R` rifai, `L` punto live,
+`Esc` esci. Ogni misura finisce in `hotgirl-calib-<ora>.csv` nella cartella da cui
+si lancia l'app; `cargo run -p hotgirl-app --bin refit-calib -- <file.csv> [pollici]`
+ricalcola un registro con tutti i modelli e li misura sui punti di test.
+
+**Riancoraggio.** Attacca un adesivo al centro della cornice superiore. Subito dopo
+la calibrazione premi `S` e punta l'adesivo: la sua direzione diventa il riferimento.
+Quando il punto azzurro si è spostato (deriva dello yaw, montaggio scivolato), premi
+`A`, punta l'adesivo e premi Spazio: la correzione si applica senza rifare la
+calibrazione. «Ricentra» nella finestra principale invece invalida la calibrazione.
+
 diventano errore (circa 1 cm sullo schermo per 1 cm di spostamento).

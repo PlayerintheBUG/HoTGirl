@@ -1,18 +1,23 @@
 //! Full-screen calibration on one monitor, from head orientation only.
 //!
-//! Flow: the user points the nose at 9 targets and presses Space on each (the
-//! first, in the center, also recenters). Then both models of
+//! Flow: the user points the nose at 9 (or 17) targets and presses Space on
+//! each (the first, in the center, also recenters). Then the models of
 //! [`hotgirl_core::calib`] are fitted and the leave-one-out error is shown.
-//! From the result screen the user can test on random targets (T) or check
-//! the drift by pointing at the center again (D).
+//! From the result screen the user can test on random targets (T), check
+//! the drift by pointing at the center again (D), record the re-anchoring
+//! sticker on the bezel (S) and later re-anchor on it (A), which corrects
+//! drift and mount slip without recalibrating. The live dot goes through a
+//! One Euro filter (F toggles it).
 
 use std::io::{BufWriter, Write};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use egui::{Align2, Color32, FontId, Key, Pos2, Rect, Stroke};
-use hotgirl_core::calib::{self, CalPoint, Report};
+use hotgirl_core::calib::{self, pose_rotation, CalPoint, Report};
+use hotgirl_core::filter::{OneEuro2, OneEuroParams};
 use hotgirl_core::Pose;
+use nalgebra::Rotation3;
 
 use crate::AppState;
 
@@ -32,6 +37,10 @@ enum Phase {
     Result,
     Test,
     Drift,
+    /// Recording the sticker's ray.
+    SetAnchor,
+    /// Pointing at the sticker to correct drift.
+    Reanchor,
 }
 
 impl Phase {
@@ -41,6 +50,8 @@ impl Phase {
             Phase::Result => "risultato",
             Phase::Test => "test",
             Phase::Drift => "deriva",
+            Phase::SetAnchor => "adesivo",
+            Phase::Reanchor => "riancoraggio",
         }
     }
 }
@@ -61,7 +72,12 @@ pub struct CalibrationUi {
     pub active: bool,
     /// Monitor diagonal in inches, for converting pixels to millimeters.
     pub diagonal_in: f64,
+    /// 4×4 grid plus center (17 points) instead of 3×3.
+    pub dense_grid: bool,
+    pub filter_params: OneEuroParams,
     phase: Phase,
+    /// Phase to go back to after a re-anchoring.
+    return_phase: Phase,
     grid: Vec<[f64; 2]>,
     points: Vec<CalPoint>,
     size: Option<[f64; 2]>,
@@ -75,6 +91,14 @@ pub struct CalibrationUi {
     test_results: Vec<(f64, f64)>,
     /// (minutes since calibration, pixel error, angle error).
     drift_results: Vec<(f64, f64, f64)>,
+    /// Head rotation (with correction) while pointing at the sticker.
+    anchor: Option<Rotation3<f64>>,
+    /// Re-anchoring correction, applied on the left of the measured rotation.
+    correction: Rotation3<f64>,
+    filter_enabled: bool,
+    filter: OneEuro2,
+    /// Pose version last fed to the filter, and the filtered point.
+    filtered: Option<(u64, [f64; 2])>,
     rng: u64,
     log: Option<BufWriter<std::fs::File>>,
     pub log_path: Option<String>,
@@ -91,7 +115,10 @@ impl Default for CalibrationUi {
         Self {
             active: false,
             diagonal_in: 27.0,
+            dense_grid: false,
+            filter_params: OneEuroParams::default(),
             phase: Phase::Points,
+            return_phase: Phase::Result,
             grid: calib::grid_targets(1.0, 1.0),
             points: Vec::new(),
             size: None,
@@ -103,6 +130,11 @@ impl Default for CalibrationUi {
             test_target: [0.5, 0.5],
             test_results: Vec::new(),
             drift_results: Vec::new(),
+            anchor: None,
+            correction: Rotation3::identity(),
+            filter_enabled: true,
+            filter: OneEuro2::new(OneEuroParams::default()),
+            filtered: None,
             rng: seed,
             log: None,
             log_path: None,
@@ -140,6 +172,15 @@ impl CalibrationUi {
 
     fn restart(&mut self) {
         self.phase = Phase::Points;
+        self.grid = if self.dense_grid {
+            calib::grid_targets_n(4, 4, 1.0, 1.0)
+        } else {
+            calib::grid_targets(1.0, 1.0)
+        };
+        self.anchor = None;
+        self.correction = Rotation3::identity();
+        self.filter.reset();
+        self.filtered = None;
         self.points.clear();
         self.size = None;
         self.capture = None;
@@ -183,8 +224,34 @@ impl CalibrationUi {
             Phase::Points => self.grid.get(self.points.len()).copied(),
             Phase::Test => Some(self.test_target),
             Phase::Drift => Some([0.5, 0.5]),
-            Phase::Result => None,
+            Phase::Result | Phase::SetAnchor | Phase::Reanchor => None,
         }
+    }
+
+    /// Measured head rotation with the re-anchoring correction.
+    fn corrected(&self, pose: &Pose) -> Rotation3<f64> {
+        self.correction * pose_rotation(pose)
+    }
+
+    /// Where the nose points now, corrected, raw and filtered.
+    fn live_point(&mut self, state: &AppState) -> Option<([f64; 2], [f64; 2])> {
+        let best = self.reports.first()?;
+        let pose = *state.pose.lock().unwrap();
+        let version = state.pose_version.load(Ordering::Acquire);
+        let raw = best.calibration.project_rot(&self.corrected(&pose))?;
+        if !raw[0].is_finite() || !raw[1].is_finite() {
+            return None;
+        }
+        let filtered = match self.filtered {
+            Some((v, p)) if v == version => p,
+            _ => {
+                let t = self.started.elapsed().as_secs_f64();
+                let p = self.filter.filter(t, raw);
+                self.filtered = Some((version, p));
+                p
+            }
+        };
+        Some((raw, filtered))
     }
 
     fn log_row(&mut self, target: [f64; 2], size: [f64; 2], m: &Measured, err: Option<(f64, f64)>) {
@@ -217,6 +284,12 @@ impl CalibrationUi {
 
         self.handle_keys(ctx, state, size);
         self.advance_capture(state, size);
+        self.filter.params = self.filter_params;
+        let live = if self.show_live && !stale {
+            self.live_point(state)
+        } else {
+            None
+        };
 
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(Color32::BLACK))
@@ -261,20 +334,20 @@ impl CalibrationUi {
                     }
                 }
 
-                // Live dot: where the nose points now.
-                if self.show_live && !stale {
-                    if let Some(best) = self.reports.first() {
-                        let pose = *state.pose.lock().unwrap();
-                        if let Some(p) = best.calibration.project(&pose) {
-                            let pos = to_screen(p);
-                            if rect.expand(200.0).contains(pos) {
-                                painter.circle_stroke(
-                                    pos,
-                                    12.0,
-                                    Stroke::new(3.0_f32, Color32::from_rgb(0, 220, 255)),
-                                );
-                            }
-                        }
+                // Live dot: where the nose points now. With the filter on,
+                // a small gray dot shows the unfiltered point.
+                if let Some((raw, filtered)) = live {
+                    let shown = if self.filter_enabled { filtered } else { raw };
+                    let pos = to_screen(shown);
+                    if rect.expand(200.0).contains(pos) {
+                        painter.circle_stroke(
+                            pos,
+                            12.0,
+                            Stroke::new(3.0_f32, Color32::from_rgb(0, 220, 255)),
+                        );
+                    }
+                    if self.filter_enabled {
+                        painter.circle_filled(to_screen(raw), 3.0, Color32::GRAY);
                     }
                 }
 
@@ -305,6 +378,30 @@ impl CalibrationUi {
                 i.key_pressed(Key::L),
             )
         });
+        let (s_key, a_key, f_key) = ctx.input(|i| {
+            (
+                i.key_pressed(Key::S),
+                i.key_pressed(Key::A),
+                i.key_pressed(Key::F),
+            )
+        });
+        if f_key {
+            self.filter_enabled = !self.filter_enabled;
+        }
+        // A = re-anchor, from the result, test or drift screens.
+        if a_key
+            && self.capture.is_none()
+            && matches!(self.phase, Phase::Result | Phase::Test | Phase::Drift)
+        {
+            if self.anchor.is_some() {
+                self.return_phase = self.phase;
+                self.phase = Phase::Reanchor;
+                self.message.clear();
+            } else {
+                self.message = "Prima registra l'adesivo (S)".into();
+            }
+            return;
+        }
         if esc {
             self.stop(ctx);
             return;
@@ -332,6 +429,9 @@ impl CalibrationUi {
                     self.message.clear();
                 } else if r {
                     self.restart();
+                } else if s_key {
+                    self.phase = Phase::SetAnchor;
+                    self.message.clear();
                 }
             }
             Phase::Test | Phase::Drift => {
@@ -340,8 +440,20 @@ impl CalibrationUi {
                     self.message.clear();
                 }
             }
+            Phase::SetAnchor | Phase::Reanchor => {
+                if enter && self.capture.is_none() {
+                    self.phase = if self.phase == Phase::Reanchor {
+                        self.return_phase
+                    } else {
+                        Phase::Result
+                    };
+                    self.message.clear();
+                }
+            }
         }
-        if space && self.capture.is_none() && self.current_target_frac().is_some() {
+        let wants_point = self.current_target_frac().is_some()
+            || matches!(self.phase, Phase::SetAnchor | Phase::Reanchor);
+        if space && self.capture.is_none() && wants_point {
             if self.phase == Phase::Points {
                 if let Some(s) = self.size {
                     if s != size {
@@ -396,6 +508,10 @@ impl CalibrationUi {
             );
             return;
         }
+        if matches!(self.phase, Phase::SetAnchor | Phase::Reanchor) {
+            self.finish_anchor(&m, size);
+            return;
+        }
         let frac = self.current_target_frac().unwrap();
         let target = [frac[0] * size[0], frac[1] * size[1]];
 
@@ -408,7 +524,7 @@ impl CalibrationUi {
                 });
                 self.log_row(target, size, &m, None);
                 if self.points.len() == self.grid.len() {
-                    self.reports = calib::calibrate_best(&self.points);
+                    self.reports = calib::calibrate_best(&self.points, Some(self.mm_per_px(size)));
                     if self.reports.is_empty() {
                         self.message = "Calcolo fallito: ripeti la calibrazione (R)".into();
                     } else {
@@ -429,10 +545,9 @@ impl CalibrationUi {
                     return;
                 };
                 let c = &best.calibration;
-                let px = c.pixel_error(&m.pose, target).unwrap_or(f64::INFINITY);
-                let deg = c
-                    .angular_error_deg(&m.pose, target)
-                    .unwrap_or(f64::INFINITY);
+                let rot = self.correction * pose_rotation(&m.pose);
+                let px = c.pixel_error_rot(&rot, target).unwrap_or(f64::INFINITY);
+                let deg = c.angular_error_rot(&rot, target).unwrap_or(f64::INFINITY);
                 self.log_row(target, size, &m, Some((px, deg)));
                 if self.phase == Phase::Test {
                     self.test_results.push((px, deg));
@@ -444,7 +559,46 @@ impl CalibrationUi {
                     self.drift_results.push((minutes, px, deg));
                 }
             }
-            Phase::Result => {}
+            Phase::Result | Phase::SetAnchor | Phase::Reanchor => {}
+        }
+    }
+
+    fn finish_anchor(&mut self, m: &Measured, size: [f64; 2]) {
+        let Some(best) = self.reports.first() else {
+            self.phase = Phase::Result;
+            return;
+        };
+        let nose = best.calibration.nose();
+        let measured = pose_rotation(&m.pose);
+        // Where the sticker appears on (or off) the screen, for the log.
+        let target = best
+            .calibration
+            .project_rot(&(self.correction * measured))
+            .unwrap_or([f64::NAN, f64::NAN]);
+        match self.phase {
+            Phase::SetAnchor => {
+                self.anchor = Some(self.correction * measured);
+                self.log_row(target, size, m, None);
+                self.message = "Adesivo registrato. Da ora A = riancora puntando l'adesivo.".into();
+                self.phase = Phase::Result;
+            }
+            Phase::Reanchor => {
+                let Some(anchor) = self.anchor else {
+                    return;
+                };
+                let old = self.correction;
+                self.correction = calib::reanchor_correction(&nose, &measured, &anchor);
+                // How far the ray moved: the drift since the last anchoring.
+                let moved = ((old * measured) * nose)
+                    .angle(&((self.correction * measured) * nose))
+                    .to_degrees();
+                self.filter.reset();
+                self.filtered = None;
+                self.log_row(target, size, m, Some((f64::NAN, moved)));
+                self.message = format!("Riancorato: corretti {moved:.2}°");
+                self.phase = self.return_phase;
+            }
+            _ => {}
         }
     }
 
@@ -453,12 +607,13 @@ impl CalibrationUi {
         let mut s = String::new();
         for (i, r) in self.reports.iter().enumerate() {
             s.push_str(&format!(
-                "{} modello {}: errore su punti esclusi mediana {:.2}° ({:.0} px, {:.0} mm), massimo {:.2}° ({:.0} px, {:.0} mm)\n",
+                "{} modello {}: errore su punti esclusi mediana {:.2}° ({:.0} px, {:.0} mm), RMS {:.2}°, massimo {:.2}° ({:.0} px, {:.0} mm)\n",
                 if i == 0 { "*" } else { " " },
                 r.calibration.model.label(),
                 r.loo_median_deg(),
                 r.loo_median_px(),
                 r.loo_median_px() * mm,
+                r.loo_rms_deg(),
                 r.loo_max_deg(),
                 r.loo_max_px(),
                 r.loo_max_px() * mm,
@@ -475,11 +630,12 @@ impl CalibrationUi {
         match self.phase {
             Phase::Points => {
                 let n = self.points.len();
+                let total = self.grid.len();
                 if n == 0 {
-                    s.push_str("Punto 1/9 (centro): punta il NASO sul bersaglio, resta fermo e premi Spazio.\nQuesto punto fa anche da ricentra.\n");
+                    s.push_str(&format!("Punto 1/{total} (centro): punta il NASO sul bersaglio, resta fermo e premi Spazio.\nQuesto punto fa anche da ricentra.\n"));
                 } else {
                     s.push_str(&format!(
-                        "Punto {}/9: punta il naso sul bersaglio e premi Spazio.\n",
+                        "Punto {}/{total}: punta il naso sul bersaglio e premi Spazio.\n",
                         n + 1
                     ));
                 }
@@ -488,11 +644,22 @@ impl CalibrationUi {
             Phase::Result => {
                 s.push_str("Calibrazione completata.\n");
                 s.push_str(&self.reports_summary(size));
-                s.push_str("Arancione: errore di ogni punto previsto da un modello che non l'ha visto.\nCerchio azzurro: dove punta il naso ora.\n\n");
-                s.push_str("T = test su punti casuali   D = verifica deriva (centro)   R = rifai   L = mostra/nascondi punto live   Esc = esci\n");
+                if let Some(best) = self.reports.first() {
+                    if let calib::Geometry::Pivot(g) = &best.calibration.geometry {
+                        s.push_str(&format!(
+                            "  modello C: distanza occhi-schermo {:.0} mm, occhi rispetto al perno del collo ({:.0}, {:.0}, {:.0}) mm\n",
+                            g.distance_mm(), g.eye.x, g.eye.y, g.eye.z
+                        ));
+                    }
+                }
+                s.push_str("Arancione: errore di ogni punto previsto da un modello che non l'ha visto.\nCerchio azzurro: dove punta il naso ora (punto grigio: senza filtro).\n\n");
+                if self.anchor.is_none() {
+                    s.push_str("S = registra l'adesivo sulla cornice (consigliato subito)\n");
+                }
+                s.push_str("T = test su punti casuali   D = verifica deriva (centro)   A = riancora sull'adesivo\nR = rifai   L = punto live   F = filtro anti-tremolio   Esc = esci\n");
             }
             Phase::Test => {
-                s.push_str("Test: punta il naso sul bersaglio e premi Spazio.   Invio = torna al risultato\n");
+                s.push_str("Test: punta il naso sul bersaglio e premi Spazio.   A = riancora   Invio = torna al risultato\n");
                 if !self.test_results.is_empty() {
                     let mm = self.mm_per_px(size);
                     let px: Vec<f64> = self.test_results.iter().map(|r| r.0).collect();
@@ -512,7 +679,7 @@ impl CalibrationUi {
                 }
             }
             Phase::Drift => {
-                s.push_str("Deriva: punta il naso sul centro e premi Spazio. Ripeti dopo qualche minuto di uso normale.   Invio = torna al risultato\n");
+                s.push_str("Deriva: punta il naso sul centro e premi Spazio. Ripeti dopo qualche minuto di uso normale.   A = riancora   Invio = torna al risultato\n");
                 let mm = self.mm_per_px(size);
                 for (min, px, deg) in &self.drift_results {
                     s.push_str(&format!(
@@ -521,7 +688,21 @@ impl CalibrationUi {
                     ));
                 }
             }
+            Phase::SetAnchor => {
+                s.push_str("ADESIVO: punta il naso sull'adesivo al centro della cornice superiore, resta fermo e premi Spazio.\nQuesta direzione resta il riferimento per riancorare.   Invio = annulla\n");
+            }
+            Phase::Reanchor => {
+                s.push_str("RIANCORA: punta il naso sull'adesivo, resta fermo e premi Spazio.   Invio = annulla\n");
+            }
         }
+        s.push_str(&format!(
+            "\nFiltro anti-tremolio: {}\n",
+            if self.filter_enabled {
+                "attivo"
+            } else {
+                "spento"
+            }
+        ));
         if !self.message.is_empty() {
             s.push('\n');
             s.push_str(&self.message);

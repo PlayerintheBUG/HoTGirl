@@ -8,6 +8,7 @@ use nalgebra::{Matrix3, Quaternion, UnitQuaternion, Vector3};
 use hotgirl_protocol::{Pong, Sample};
 
 pub mod calib;
+pub mod filter;
 
 /// Estimates the phone-clock offset from ping/pong exchanges.
 ///
