@@ -82,3 +82,20 @@ cargo run -p spike-cursor   # richiede una sessione Wayland/KDE
 3. Guarda dritto il monitor e premi «Ricentra». Ruotando la testa a sinistra lo yaw
    diventa positivo, alzando il naso il pitch diventa positivo; se opentrack li vuole
    al contrario, usa le sue opzioni di inversione.
+
+## Calibrazione su un monitor (solo telefono)
+
+Nell'app PC: sposta la finestra sul monitor da calibrare, imposta i pollici e premi
+**Calibrazione a schermo intero**. Punta il naso su ognuno dei 9 bersagli e premi
+Spazio (il primo, al centro, fa anche da ricentra). Alla fine compaiono:
+
+- l'errore **su punti esclusi** (leave-one-out: ogni punto è previsto da un modello
+  che non l'ha visto), in gradi, pixel e mm, per due modelli:
+  A (8 parametri, solo omografia) e B (10, più la direzione del naso al ricentra);
+- un cerchio azzurro che segue il naso in tempo reale.
+
+Tasti: `T` test su bersagli casuali, `D` verifica deriva (ritorno al centro),
+`R` rifai, `L` punto live, `Esc` esci. Ogni misura finisce in
+`hotgirl-calib-<ora>.csv` nella cartella da cui si lancia l'app.
+Il modello assume la testa ferma in posizione: spostamenti del busto
+diventano errore (circa 1 cm sullo schermo per 1 cm di spostamento).

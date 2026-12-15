@@ -5,6 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod calibration;
+
 use hotgirl_core::{ClockSync, ForwardAxis, HeadFrame, Pose, SampleBuffer};
 use hotgirl_protocol::{OpentrackPose, Packet, Ping, OPENTRACK_PACKET_LEN, PING_PAYLOAD_LEN};
 
@@ -69,7 +71,7 @@ fn main() -> eframe::Result {
 
     let ui_state = Arc::clone(&state);
     let mut options = eframe::NativeOptions::default();
-    options.viewport.inner_size = Some((560.0, 420.0).into());
+    options.viewport.inner_size = Some((620.0, 480.0).into());
     let result = eframe::run_native(
         "HoTGirl",
         options,
@@ -77,6 +79,7 @@ fn main() -> eframe::Result {
             Ok(Box::new(App {
                 state: ui_state,
                 epoch,
+                calibration: calibration::CalibrationUi::default(),
             }))
         }),
     );
@@ -151,10 +154,16 @@ pub struct Stats {
 struct App {
     state: Arc<AppState>,
     epoch: Instant,
+    calibration: calibration::CalibrationUi,
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.calibration.active {
+            let stale = self.state.is_stale(&self.epoch);
+            self.calibration.show(ctx, &self.state, stale);
+            return;
+        }
         egui::CentralPanel::default().show(ctx, |ui| {
             let state = &self.state;
 
@@ -198,6 +207,22 @@ impl eframe::App for App {
                     state.head.lock().unwrap().recenter();
                 }
             });
+
+            ui.horizontal(|ui| {
+                ui.label("Monitor (pollici):");
+                ui.add(
+                    egui::DragValue::new(&mut self.calibration.diagonal_in)
+                        .range(10.0..=60.0)
+                        .speed(0.5),
+                );
+                if ui.button("Calibrazione a schermo intero").clicked() {
+                    self.calibration.start(ctx);
+                }
+            });
+            ui.weak("Prima sposta questa finestra sul monitor da calibrare. Non usare Ricentra dopo la calibrazione.");
+            if let Some(path) = &self.calibration.log_path {
+                ui.weak(format!("Registro calibrazione: {path}"));
+            }
 
             let pose = *state.pose.lock().unwrap();
             egui::Grid::new("pose").num_columns(2).show(ui, |ui| {

@@ -1,0 +1,586 @@
+//! Full-screen calibration on one monitor, from head orientation only.
+//!
+//! Flow: the user points the nose at 9 targets and presses Space on each (the
+//! first, in the center, also recenters). Then both models of
+//! [`hotgirl_core::calib`] are fitted and the leave-one-out error is shown.
+//! From the result screen the user can test on random targets (T) or check
+//! the drift by pointing at the center again (D).
+
+use std::io::{BufWriter, Write};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use egui::{Align2, Color32, FontId, Key, Pos2, Rect, Stroke};
+use hotgirl_core::calib::{self, CalPoint, Report};
+use hotgirl_core::Pose;
+
+use crate::AppState;
+
+/// Time between Space and the start of averaging, so the key press and the
+/// recenter do not end up in the measurement.
+const SETTLE: Duration = Duration::from_millis(300);
+/// How long the pose is averaged for each point.
+const AVERAGE: Duration = Duration::from_millis(500);
+/// Above this spread (degrees) the head was not still: the point is refused.
+const MAX_SPREAD_DEG: f64 = 0.6;
+/// Fewer pose updates than this in [`AVERAGE`] means the phone is not sending.
+const MIN_SAMPLES: usize = 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Points,
+    Result,
+    Test,
+    Drift,
+}
+
+impl Phase {
+    fn name(self) -> &'static str {
+        match self {
+            Phase::Points => "calibrazione",
+            Phase::Result => "risultato",
+            Phase::Test => "test",
+            Phase::Drift => "deriva",
+        }
+    }
+}
+
+struct Capture {
+    start: Instant,
+    last_version: u64,
+    samples: Vec<Pose>,
+}
+
+struct Measured {
+    pose: Pose,
+    spread_deg: f64,
+    samples: usize,
+}
+
+pub struct CalibrationUi {
+    pub active: bool,
+    /// Monitor diagonal in inches, for converting pixels to millimeters.
+    pub diagonal_in: f64,
+    phase: Phase,
+    grid: Vec<[f64; 2]>,
+    points: Vec<CalPoint>,
+    size: Option<[f64; 2]>,
+    capture: Option<Capture>,
+    message: String,
+    reports: Vec<Report>,
+    calibrated_at: Option<Instant>,
+    show_live: bool,
+    test_target: [f64; 2],
+    /// (pixel error, angle error) of each test point.
+    test_results: Vec<(f64, f64)>,
+    /// (minutes since calibration, pixel error, angle error).
+    drift_results: Vec<(f64, f64, f64)>,
+    rng: u64,
+    log: Option<BufWriter<std::fs::File>>,
+    pub log_path: Option<String>,
+    started: Instant,
+}
+
+impl Default for CalibrationUi {
+    fn default() -> Self {
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(1)
+            | 1;
+        Self {
+            active: false,
+            diagonal_in: 27.0,
+            phase: Phase::Points,
+            grid: calib::grid_targets(1.0, 1.0),
+            points: Vec::new(),
+            size: None,
+            capture: None,
+            message: String::new(),
+            reports: Vec::new(),
+            calibrated_at: None,
+            show_live: true,
+            test_target: [0.5, 0.5],
+            test_results: Vec::new(),
+            drift_results: Vec::new(),
+            rng: seed,
+            log: None,
+            log_path: None,
+            started: Instant::now(),
+        }
+    }
+}
+
+impl CalibrationUi {
+    /// Enters full screen and starts a new calibration.
+    pub fn start(&mut self, ctx: &egui::Context) {
+        self.active = true;
+        self.restart();
+        if self.log.is_none() {
+            let secs = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let path = format!("hotgirl-calib-{secs}.csv");
+            match std::fs::File::create(&path) {
+                Ok(f) => {
+                    let mut w = BufWriter::new(f);
+                    let _ = writeln!(
+                        w,
+                        "phase,t_s,target_x,target_y,screen_w,screen_h,yaw,pitch,roll,spread_deg,samples,err_px,err_deg"
+                    );
+                    self.log = Some(w);
+                    self.log_path = Some(path);
+                }
+                Err(e) => eprintln!("impossibile creare {path}: {e}"),
+            }
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+    }
+
+    fn restart(&mut self) {
+        self.phase = Phase::Points;
+        self.points.clear();
+        self.size = None;
+        self.capture = None;
+        self.reports.clear();
+        self.calibrated_at = None;
+        self.test_results.clear();
+        self.drift_results.clear();
+        self.message.clear();
+    }
+
+    fn stop(&mut self, ctx: &egui::Context) {
+        self.active = false;
+        self.capture = None;
+        if let Some(w) = self.log.as_mut() {
+            let _ = w.flush();
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+    }
+
+    fn next_random(&mut self) -> f64 {
+        // xorshift64
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        (self.rng >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn new_test_target(&mut self) {
+        self.test_target = [
+            0.05 + 0.9 * self.next_random(),
+            0.05 + 0.9 * self.next_random(),
+        ];
+    }
+
+    fn mm_per_px(&self, size: [f64; 2]) -> f64 {
+        self.diagonal_in * 25.4 / (size[0].hypot(size[1]))
+    }
+
+    fn current_target_frac(&self) -> Option<[f64; 2]> {
+        match self.phase {
+            Phase::Points => self.grid.get(self.points.len()).copied(),
+            Phase::Test => Some(self.test_target),
+            Phase::Drift => Some([0.5, 0.5]),
+            Phase::Result => None,
+        }
+    }
+
+    fn log_row(&mut self, target: [f64; 2], size: [f64; 2], m: &Measured, err: Option<(f64, f64)>) {
+        let t = self.started.elapsed().as_secs_f64();
+        let phase = self.phase.name();
+        if let Some(w) = self.log.as_mut() {
+            let (ep, ed) = err.map_or((String::new(), String::new()), |(p, d)| {
+                (format!("{p:.2}"), format!("{d:.3}"))
+            });
+            let _ = writeln!(
+                w,
+                "{phase},{t:.3},{:.1},{:.1},{:.1},{:.1},{:.4},{:.4},{:.4},{:.3},{},{ep},{ed}",
+                target[0],
+                target[1],
+                size[0],
+                size[1],
+                m.pose.yaw_deg,
+                m.pose.pitch_deg,
+                m.pose.roll_deg,
+                m.spread_deg,
+                m.samples
+            );
+            let _ = w.flush();
+        }
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context, state: &AppState, stale: bool) {
+        let rect = ctx.screen_rect();
+        let size = [rect.width() as f64, rect.height() as f64];
+
+        self.handle_keys(ctx, state, size);
+        self.advance_capture(state, size);
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(Color32::BLACK))
+            .show(ctx, |ui| {
+                let painter = ui.painter();
+                let to_screen =
+                    |p: [f64; 2]| Pos2::new(rect.min.x + p[0] as f32, rect.min.y + p[1] as f32);
+
+                if let Some(frac) = self.current_target_frac() {
+                    let center = to_screen([frac[0] * size[0], frac[1] * size[1]]);
+                    let progress = self.capture.as_ref().map(|c| {
+                        let el = c.start.elapsed();
+                        if el < SETTLE {
+                            0.0
+                        } else {
+                            ((el - SETTLE).as_secs_f32() / AVERAGE.as_secs_f32()).min(1.0)
+                        }
+                    });
+                    draw_target(painter, center, progress);
+                }
+
+                if self.phase == Phase::Points {
+                    for p in &self.points {
+                        painter.circle_filled(to_screen(p.target), 4.0, Color32::DARK_GREEN);
+                    }
+                }
+
+                if self.phase == Phase::Result {
+                    if let Some(best) = self.reports.first() {
+                        for h in &best.held_out {
+                            let t = to_screen(h.target);
+                            painter.circle_stroke(t, 10.0, Stroke::new(2.0_f32, Color32::WHITE));
+                            if h.predicted[0].is_finite() && h.predicted[1].is_finite() {
+                                let p = to_screen(h.predicted);
+                                painter.line_segment(
+                                    [t, p],
+                                    Stroke::new(2.0_f32, Color32::from_rgb(255, 150, 0)),
+                                );
+                                painter.circle_filled(p, 5.0, Color32::from_rgb(255, 150, 0));
+                            }
+                        }
+                    }
+                }
+
+                // Live dot: where the nose points now.
+                if self.show_live && !stale {
+                    if let Some(best) = self.reports.first() {
+                        let pose = *state.pose.lock().unwrap();
+                        if let Some(p) = best.calibration.project(&pose) {
+                            let pos = to_screen(p);
+                            if rect.expand(200.0).contains(pos) {
+                                painter.circle_stroke(
+                                    pos,
+                                    12.0,
+                                    Stroke::new(3.0_f32, Color32::from_rgb(0, 220, 255)),
+                                );
+                            }
+                        }
+                    }
+                }
+
+                let text = self.overlay_text(size, stale);
+                painter.text(
+                    // Between the top row (10 %) and the center row (50 %).
+                    Pos2::new(rect.center().x, rect.min.y + 0.17 * rect.height()),
+                    Align2::CENTER_TOP,
+                    text,
+                    FontId::monospace(16.0),
+                    Color32::LIGHT_GRAY,
+                );
+            });
+
+        ctx.request_repaint();
+    }
+
+    fn handle_keys(&mut self, ctx: &egui::Context, state: &AppState, size: [f64; 2]) {
+        let (esc, space, back, enter, t, d, r, l) = ctx.input(|i| {
+            (
+                i.key_pressed(Key::Escape),
+                i.key_pressed(Key::Space),
+                i.key_pressed(Key::Backspace),
+                i.key_pressed(Key::Enter),
+                i.key_pressed(Key::T),
+                i.key_pressed(Key::D),
+                i.key_pressed(Key::R),
+                i.key_pressed(Key::L),
+            )
+        });
+        if esc {
+            self.stop(ctx);
+            return;
+        }
+        if l {
+            self.show_live = !self.show_live;
+        }
+        match self.phase {
+            Phase::Points => {
+                if back && self.capture.is_none() {
+                    self.points.pop();
+                    if self.points.is_empty() {
+                        self.size = None;
+                    }
+                    self.message = "Ultimo punto annullato".into();
+                }
+            }
+            Phase::Result => {
+                if t {
+                    self.phase = Phase::Test;
+                    self.new_test_target();
+                    self.message.clear();
+                } else if d {
+                    self.phase = Phase::Drift;
+                    self.message.clear();
+                } else if r {
+                    self.restart();
+                }
+            }
+            Phase::Test | Phase::Drift => {
+                if enter && self.capture.is_none() {
+                    self.phase = Phase::Result;
+                    self.message.clear();
+                }
+            }
+        }
+        if space && self.capture.is_none() && self.current_target_frac().is_some() {
+            if self.phase == Phase::Points {
+                if let Some(s) = self.size {
+                    if s != size {
+                        self.restart();
+                        self.message =
+                            "La finestra ha cambiato dimensione: calibrazione ricominciata".into();
+                        return;
+                    }
+                }
+                if self.points.is_empty() {
+                    // The center point defines the reference orientation.
+                    state.head.lock().unwrap().recenter();
+                }
+            }
+            self.capture = Some(Capture {
+                start: Instant::now(),
+                last_version: state.pose_version.load(Ordering::Acquire),
+                samples: Vec::new(),
+            });
+            self.message.clear();
+        }
+    }
+
+    fn advance_capture(&mut self, state: &AppState, size: [f64; 2]) {
+        let Some(cap) = self.capture.as_mut() else {
+            return;
+        };
+        let el = cap.start.elapsed();
+        if el >= SETTLE && el < SETTLE + AVERAGE {
+            let v = state.pose_version.load(Ordering::Acquire);
+            if v != cap.last_version {
+                cap.last_version = v;
+                cap.samples.push(*state.pose.lock().unwrap());
+            }
+            return;
+        }
+        if el < SETTLE + AVERAGE {
+            return;
+        }
+        let cap = self.capture.take().unwrap();
+        let Some(m) = measure(&cap.samples) else {
+            self.message = format!(
+                "Pochi dati ({} campioni): il telefono sta inviando?",
+                cap.samples.len()
+            );
+            return;
+        };
+        if m.spread_deg > MAX_SPREAD_DEG {
+            self.message = format!(
+                "Testa non ferma (dispersione {:.2}°): riprova con Spazio",
+                m.spread_deg
+            );
+            return;
+        }
+        let frac = self.current_target_frac().unwrap();
+        let target = [frac[0] * size[0], frac[1] * size[1]];
+
+        match self.phase {
+            Phase::Points => {
+                self.size = Some(size);
+                self.points.push(CalPoint {
+                    target,
+                    pose: m.pose,
+                });
+                self.log_row(target, size, &m, None);
+                if self.points.len() == self.grid.len() {
+                    self.reports = calib::calibrate_best(&self.points);
+                    if self.reports.is_empty() {
+                        self.message = "Calcolo fallito: ripeti la calibrazione (R)".into();
+                    } else {
+                        self.calibrated_at = Some(Instant::now());
+                        let summary = self.reports_summary(size);
+                        if let Some(w) = self.log.as_mut() {
+                            for line in summary.lines() {
+                                let _ = writeln!(w, "# {line}");
+                            }
+                            let _ = w.flush();
+                        }
+                    }
+                    self.phase = Phase::Result;
+                }
+            }
+            Phase::Test | Phase::Drift => {
+                let Some(best) = self.reports.first() else {
+                    return;
+                };
+                let c = &best.calibration;
+                let px = c.pixel_error(&m.pose, target).unwrap_or(f64::INFINITY);
+                let deg = c
+                    .angular_error_deg(&m.pose, target)
+                    .unwrap_or(f64::INFINITY);
+                self.log_row(target, size, &m, Some((px, deg)));
+                if self.phase == Phase::Test {
+                    self.test_results.push((px, deg));
+                    self.new_test_target();
+                } else {
+                    let minutes = self
+                        .calibrated_at
+                        .map_or(0.0, |t| t.elapsed().as_secs_f64() / 60.0);
+                    self.drift_results.push((minutes, px, deg));
+                }
+            }
+            Phase::Result => {}
+        }
+    }
+
+    fn reports_summary(&self, size: [f64; 2]) -> String {
+        let mm = self.mm_per_px(size);
+        let mut s = String::new();
+        for (i, r) in self.reports.iter().enumerate() {
+            s.push_str(&format!(
+                "{} modello {}: errore su punti esclusi mediana {:.2}° ({:.0} px, {:.0} mm), massimo {:.2}° ({:.0} px, {:.0} mm)\n",
+                if i == 0 { "*" } else { " " },
+                r.calibration.model.label(),
+                r.loo_median_deg(),
+                r.loo_median_px(),
+                r.loo_median_px() * mm,
+                r.loo_max_deg(),
+                r.loo_max_px(),
+                r.loo_max_px() * mm,
+            ));
+        }
+        s
+    }
+
+    fn overlay_text(&self, size: [f64; 2], stale: bool) -> String {
+        let mut s = String::new();
+        if stale {
+            s.push_str("!! NESSUN DATO DAL TELEFONO !!\n\n");
+        }
+        match self.phase {
+            Phase::Points => {
+                let n = self.points.len();
+                if n == 0 {
+                    s.push_str("Punto 1/9 (centro): punta il NASO sul bersaglio, resta fermo e premi Spazio.\nQuesto punto fa anche da ricentra.\n");
+                } else {
+                    s.push_str(&format!(
+                        "Punto {}/9: punta il naso sul bersaglio e premi Spazio.\n",
+                        n + 1
+                    ));
+                }
+                s.push_str("Backspace = annulla ultimo punto   Esc = esci\n");
+            }
+            Phase::Result => {
+                s.push_str("Calibrazione completata.\n");
+                s.push_str(&self.reports_summary(size));
+                s.push_str("Arancione: errore di ogni punto previsto da un modello che non l'ha visto.\nCerchio azzurro: dove punta il naso ora.\n\n");
+                s.push_str("T = test su punti casuali   D = verifica deriva (centro)   R = rifai   L = mostra/nascondi punto live   Esc = esci\n");
+            }
+            Phase::Test => {
+                s.push_str("Test: punta il naso sul bersaglio e premi Spazio.   Invio = torna al risultato\n");
+                if !self.test_results.is_empty() {
+                    let mm = self.mm_per_px(size);
+                    let px: Vec<f64> = self.test_results.iter().map(|r| r.0).collect();
+                    let deg: Vec<f64> = self.test_results.iter().map(|r| r.1).collect();
+                    let max_px = px.iter().copied().fold(0.0, f64::max);
+                    let max_deg = deg.iter().copied().fold(0.0, f64::max);
+                    s.push_str(&format!(
+                        "{} punti: mediana {:.2}° ({:.0} px, {:.0} mm), massimo {:.2}° ({:.0} px, {:.0} mm)\n",
+                        px.len(),
+                        calib::median(deg),
+                        calib::median(px.clone()),
+                        calib::median(px) * mm,
+                        max_deg,
+                        max_px,
+                        max_px * mm
+                    ));
+                }
+            }
+            Phase::Drift => {
+                s.push_str("Deriva: punta il naso sul centro e premi Spazio. Ripeti dopo qualche minuto di uso normale.   Invio = torna al risultato\n");
+                let mm = self.mm_per_px(size);
+                for (min, px, deg) in &self.drift_results {
+                    s.push_str(&format!(
+                        "  dopo {min:5.1} min: {deg:.2}°  ({px:.0} px, {:.0} mm)\n",
+                        px * mm
+                    ));
+                }
+            }
+        }
+        if !self.message.is_empty() {
+            s.push('\n');
+            s.push_str(&self.message);
+            s.push('\n');
+        }
+        if let Some(p) = &self.log_path {
+            s.push_str(&format!("\nRegistro: {p}\n"));
+        }
+        s
+    }
+}
+
+fn measure(samples: &[Pose]) -> Option<Measured> {
+    if samples.len() < MIN_SAMPLES {
+        return None;
+    }
+    let n = samples.len() as f64;
+    let mean = |f: fn(&Pose) -> f64| samples.iter().map(f).sum::<f64>() / n;
+    let (my, mp, mr) = (
+        mean(|p| p.yaw_deg),
+        mean(|p| p.pitch_deg),
+        mean(|p| p.roll_deg),
+    );
+    let var = samples
+        .iter()
+        .map(|p| (p.yaw_deg - my).powi(2) + (p.pitch_deg - mp).powi(2))
+        .sum::<f64>()
+        / n;
+    Some(Measured {
+        pose: Pose {
+            yaw_deg: my,
+            pitch_deg: mp,
+            roll_deg: mr,
+            ..Pose::default()
+        },
+        spread_deg: var.sqrt(),
+        samples: samples.len(),
+    })
+}
+
+fn draw_target(painter: &egui::Painter, c: Pos2, progress: Option<f32>) {
+    let white = Stroke::new(2.0_f32, Color32::WHITE);
+    painter.circle_stroke(c, 18.0, white);
+    painter.line_segment(
+        [c - egui::vec2(28.0, 0.0), c + egui::vec2(28.0, 0.0)],
+        white,
+    );
+    painter.line_segment(
+        [c - egui::vec2(0.0, 28.0), c + egui::vec2(0.0, 28.0)],
+        white,
+    );
+    painter.circle_filled(c, 3.0, Color32::RED);
+    if let Some(p) = progress {
+        let color = if p <= 0.0 {
+            Color32::YELLOW
+        } else {
+            Color32::GREEN
+        };
+        let r = Rect::from_center_size(c, egui::vec2(48.0, 48.0));
+        painter.rect_stroke(r, 4.0, Stroke::new(2.0 + 3.0 * p, color));
+    }
+}
