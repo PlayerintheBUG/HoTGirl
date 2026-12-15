@@ -120,7 +120,7 @@ fn setup_style(ctx: &egui::Context) {
     v.override_text_color = Some(th().text);
     v.hyperlink_color = th().accent;
     v.selection.bg_fill = th().accent_dim;
-    v.selection.stroke = Stroke::new(1.0, th().accent);
+    v.selection.stroke = Stroke::new(1.0_f32, th().accent);
     let r = Rounding::same(8.0);
     for w in [
         &mut v.widgets.noninteractive,
@@ -131,7 +131,7 @@ fn setup_style(ctx: &egui::Context) {
     ] {
         w.rounding = r;
     }
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, th().card_edge);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, th().card_edge);
     v.widgets.inactive.weak_bg_fill = t.widget;
     v.widgets.inactive.bg_fill = t.widget;
     v.widgets.hovered.weak_bg_fill = t.widget_hover;
@@ -145,7 +145,7 @@ fn setup_style(ctx: &egui::Context) {
     ] {
         w.fg_stroke.color = t.text;
     }
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, th().accent);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, th().accent);
     v.widgets.active.weak_bg_fill = th().accent_dim;
     v.widgets.active.bg_fill = th().accent_dim;
     ctx.set_visuals(v);
@@ -170,7 +170,7 @@ fn setup_style(ctx: &egui::Context) {
 fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::none()
         .fill(th().card)
-        .stroke(Stroke::new(1.0, th().card_edge))
+        .stroke(Stroke::new(1.0_f32, th().card_edge))
         .rounding(12.0)
         .inner_margin(16.0)
         .show(ui, |ui| {
@@ -186,7 +186,7 @@ fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R)
 fn chip(ui: &mut egui::Ui, color: Color32, text: &str) {
     egui::Frame::none()
         .fill(color.gamma_multiply(0.16))
-        .stroke(Stroke::new(1.0, color.gamma_multiply(0.6)))
+        .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.6)))
         .rounding(20.0)
         .inner_margin(egui::Margin::symmetric(10.0, 4.0))
         .show(ui, |ui| {
@@ -417,7 +417,7 @@ impl App {
                     .color(th().text),
                 )
                 .fill(th().widget)
-                .stroke(Stroke::new(1.0, th().card_edge))
+                .stroke(Stroke::new(1.0_f32, th().card_edge))
                 .rounding(10.0)
                 .min_size(Vec2::new(ui.available_width(), 40.0)),
             )
@@ -539,11 +539,11 @@ impl App {
             };
             painter.rect_filled(r, 10.0, fill);
             let stroke = if is_sel {
-                Stroke::new(3.0, th().accent)
+                Stroke::new(3.0_f32, th().accent)
             } else if resp.hovered() && pick && r.contains(resp.hover_pos().unwrap_or_default()) {
-                Stroke::new(2.0, th().muted)
+                Stroke::new(2.0_f32, th().muted)
             } else {
-                Stroke::new(1.0, th().muted.gamma_multiply(0.5))
+                Stroke::new(1.0_f32, th().muted.gamma_multiply(0.5))
             };
             painter.rect_stroke(r, 10.0, stroke);
             // Bezel sticker mark.
@@ -584,7 +584,7 @@ impl App {
         }
         if let Some(p) = ps.last_point {
             if self.state.pointer_flags.enabled.load(Ordering::Acquire) {
-                painter.circle_stroke(to(p[0], p[1]), 6.0, Stroke::new(2.5, th().accent));
+                painter.circle_stroke(to(p[0], p[1]), 6.0, Stroke::new(2.5_f32, th().accent));
             }
         }
         if pick {
@@ -601,15 +601,15 @@ impl App {
             let c = resp.rect.center();
             let rad = 60.0;
             p.circle_filled(c, rad, th().widget.gamma_multiply(0.6));
-            p.circle_stroke(c, rad, Stroke::new(1.0, th().card_edge));
-            p.circle_stroke(c, rad / 2.0, Stroke::new(1.0, th().card_edge));
+            p.circle_stroke(c, rad, Stroke::new(1.0_f32, th().card_edge));
+            p.circle_stroke(c, rad / 2.0, Stroke::new(1.0_f32, th().card_edge));
             p.line_segment(
                 [c - Vec2::new(rad, 0.0), c + Vec2::new(rad, 0.0)],
-                Stroke::new(1.0, th().card_edge),
+                Stroke::new(1.0_f32, th().card_edge),
             );
             p.line_segment(
                 [c - Vec2::new(0.0, rad), c + Vec2::new(0.0, rad)],
-                Stroke::new(1.0, th().card_edge),
+                Stroke::new(1.0_f32, th().card_edge),
             );
             // ±45° to the edge; yaw left = left, pitch up = up.
             let k = rad / 45.0;
@@ -619,7 +619,7 @@ impl App {
             );
             let roll = (pose.roll_deg as f32).to_radians();
             let d = Vec2::new(roll.cos(), -roll.sin()) * 14.0;
-            p.line_segment([dot - d, dot + d], Stroke::new(2.0, th().accent));
+            p.line_segment([dot - d, dot + d], Stroke::new(2.0_f32, th().accent));
             p.circle_filled(dot, 5.0, th().accent);
             ui.vertical(|ui| {
                 for (name, v) in [
@@ -910,9 +910,9 @@ impl App {
                         rect,
                         8.0,
                         if sel {
-                            Stroke::new(2.5, th().accent)
+                            Stroke::new(2.5_f32, th().accent)
                         } else {
-                            Stroke::new(1.0, th().card_edge)
+                            Stroke::new(1.0_f32, th().card_edge)
                         },
                     );
                     if r.clicked() {
@@ -968,7 +968,7 @@ impl App {
                     });
                 let red =
                     egui::Button::new(RichText::new(tr("Ricentra", "Recenter")).color(th().bad))
-                        .stroke(Stroke::new(1.0, th().bad));
+                        .stroke(Stroke::new(1.0_f32, th().bad));
                 if ui
                     .add(red)
                     .on_hover_text(tr("Cancella le calibrazioni", "Clears the calibrations"))
