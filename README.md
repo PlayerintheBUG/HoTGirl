@@ -12,6 +12,7 @@ Solo software, nessun hardware aggiuntivo.
 
 - Progettazione completa: [docs/PLAN.md](docs/PLAN.md)
 - Come funziona il sistema, con diagrammi: [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md)
+- Formato dei pacchetti UDP: [docs/PROTOCOL.md](docs/PROTOCOL.md)
 
 ## Struttura
 
@@ -33,16 +34,20 @@ android/                App Kotlin (foreground service, IMU a 100 Hz via UDP)
   la sincronizzazione orologi. Test di roundtrip.
 - **Pacchetto opentrack**: 6 double little-endian (x, y, z, yaw, pitch, roll), porta 4242.
 - **Nucleo** (`hotgirl-core`): stima offset orologi stile NTP (solo pong a RTT minimo),
-  buffer campioni ordinato nel tempo (pronto per l'allineamento webcam), conversione
-  quaternione → yaw/pitch/roll in convenzione opentrack. Test unitari.
-- **App PC** (`hotgirl-app`): ricevitore UDP su porta 5555, finestra egui con posa live,
-  statistiche e offset orologi, invio a opentrack attivabile dalla GUI.
+  buffer campioni ordinato nel tempo che scarta i pacchetti arrivati in ritardo (pronto
+  per l'allineamento webcam), conversione dal mondo Android (Z in alto) alla
+  convenzione opentrack (Y in alto) relativa a un centro, con asse di montaggio
+  configurabile. Test unitari.
+- **App PC** (`hotgirl-app`): ricevitore UDP su porta 5555 abbinato al primo telefono
+  (per IP, «Dimentica telefono» per cambiarlo), finestra egui con posa live,
+  «Ricentra» e scelta del montaggio, statistiche e offset orologi, invio a opentrack
+  (un pacchetto per campione, fermo se il telefono tace), registrazione CSV opzionale.
 - **Spike cursore** (`spike-cursor`): cursore assoluto via portal RemoteDesktop
   (`ConnectToEIS`) + libei, sweep dei 4 angoli di ogni monitor. Compila;
   **da validare su una sessione Plasma reale**.
 - **App Android**: foreground service che invia `GAME_ROTATION_VECTOR` a 100 Hz via UDP
   e risponde ai ping; wake lock + WifiLock a bassa latenza; UI minima con IP/porta.
-  **Mai compilata: serve un ambiente con SDK Android.**
+  Compilata e provata sul Pixel 9a.
 
 ### Da implementare (in ordine di priorità)
 
@@ -62,6 +67,18 @@ android/                App Kotlin (foreground service, IMU a 100 Hz via UDP)
 ```sh
 cd pc
 cargo test --workspace
-cargo run -p hotgirl-app
+cargo run -p hotgirl-app                       # porta 5555
+cargo run -p hotgirl-app -- 5555 misura.csv    # con registrazione
+cargo run --bin analyze-log -- misura.csv      # statistiche della registrazione
+cargo run --bin fake-phone -- 127.0.0.1:5555   # telefono simulato
 cargo run -p spike-cursor   # richiede una sessione Wayland/KDE
 ```
+
+### Uso rapido
+
+1. Avvia `hotgirl-app` sul PC e l'app sul telefono con l'IP del PC.
+2. In «Montaggio» scegli quale lato del telefono guarda in avanti (per esempio
+   «Schermo in avanti» se lo schermo è rivolto in avanti sulla fronte).
+3. Guarda dritto il monitor e premi «Ricentra». Ruotando la testa a sinistra lo yaw
+   diventa positivo, alzando il naso il pitch diventa positivo; se opentrack li vuole
+   al contrario, usa le sue opzioni di inversione.

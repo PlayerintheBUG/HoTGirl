@@ -40,11 +40,13 @@ pub struct Sample {
     pub seq: u16,
     /// Sensor event time, in phone `elapsedRealtimeNanos` clock.
     pub event_ts_ns: i64,
-    /// Phone send time, same clock.
+    /// Phone send time (`elapsedRealtimeNanos`), from the header. Lets the PC
+    /// tell sensor delivery delay apart from network delay.
     pub sent_ts_ns: i64,
     /// Rotation quaternion, x/y/z/w, phone frame.
     pub quat: [f32; 4],
-    /// `SensorManager.getQuaternionFromVector` style accuracy, negative if unknown.
+    /// Android `SensorEvent.accuracy` status (0 unreliable … 3 high), sent as
+    /// a float; negative if unknown. Not an angle.
     pub accuracy: f32,
 }
 
@@ -111,12 +113,22 @@ pub fn encode_sample(s: &Sample, out: &mut [u8; HEADER_LEN + SAMPLE_PAYLOAD_LEN]
     out[40..44].copy_from_slice(&s.accuracy.to_le_bytes());
 }
 
-pub fn encode_ping(seq: u16, sent_ts_ns: i64, p: &Ping, out: &mut [u8; HEADER_LEN + PING_PAYLOAD_LEN]) {
+pub fn encode_ping(
+    seq: u16,
+    sent_ts_ns: i64,
+    p: &Ping,
+    out: &mut [u8; HEADER_LEN + PING_PAYLOAD_LEN],
+) {
     write_header(out, Kind::Ping, seq, sent_ts_ns);
     out[16..24].copy_from_slice(&p.t_pc_ns.to_le_bytes());
 }
 
-pub fn encode_pong(seq: u16, sent_ts_ns: i64, p: &Pong, out: &mut [u8; HEADER_LEN + PONG_PAYLOAD_LEN]) {
+pub fn encode_pong(
+    seq: u16,
+    sent_ts_ns: i64,
+    p: &Pong,
+    out: &mut [u8; HEADER_LEN + PONG_PAYLOAD_LEN],
+) {
     write_header(out, Kind::Pong, seq, sent_ts_ns);
     out[16..24].copy_from_slice(&p.t_pc_ns.to_le_bytes());
     out[24..32].copy_from_slice(&p.t_phone_ns.to_le_bytes());
@@ -220,7 +232,15 @@ mod tests {
         }
 
         let mut buf = [0u8; HEADER_LEN + PONG_PAYLOAD_LEN];
-        encode_pong(2, 1000, &Pong { t_pc_ns: 42, t_phone_ns: 500 }, &mut buf);
+        encode_pong(
+            2,
+            1000,
+            &Pong {
+                t_pc_ns: 42,
+                t_phone_ns: 500,
+            },
+            &mut buf,
+        );
         match decode(&buf).unwrap() {
             Packet::Pong(p) => {
                 assert_eq!(p.t_pc_ns, 42);
@@ -235,20 +255,58 @@ mod tests {
         assert!(decode(&[]).is_err());
         assert!(decode(&[0u8; 4]).is_err());
         let mut buf = [0u8; HEADER_LEN + SAMPLE_PAYLOAD_LEN];
-        encode_sample(&Sample {
-            seq: 0,
-            event_ts_ns: 0,
-            sent_ts_ns: 0,
-            quat: [0.0; 4],
-            accuracy: -1.0,
-        }, &mut buf);
+        encode_sample(
+            &Sample {
+                seq: 0,
+                event_ts_ns: 0,
+                sent_ts_ns: 0,
+                quat: [0.0; 4],
+                accuracy: -1.0,
+            },
+            &mut buf,
+        );
         buf[4] = 9;
         assert!(decode(&buf).is_err());
     }
 
+    /// Byte-exact vector shared with the Android encoder (see
+    /// docs/PROTOCOL.md): if this test changes, update the Kotlin side too.
+    #[test]
+    fn sample_golden_bytes() {
+        let s = Sample {
+            seq: 0x0102,
+            event_ts_ns: 0x1122_3344_5566_7788,
+            sent_ts_ns: 0x0A0B_0C0D_0E0F_1011,
+            quat: [0.0, 0.5, -1.0, 1.0],
+            accuracy: 3.0,
+        };
+        let mut buf = [0u8; HEADER_LEN + SAMPLE_PAYLOAD_LEN];
+        encode_sample(&s, &mut buf);
+        let expected: [u8; 44] = [
+            0x52, 0x47, 0x54, 0x48, // magic "HTGR" little-endian
+            0x01, 0x01, // version, kind = sample
+            0x02, 0x01, // seq
+            0x11, 0x10, 0x0F, 0x0E, 0x0D, 0x0C, 0x0B, 0x0A, // sent_ts
+            0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, // event_ts
+            0x00, 0x00, 0x00, 0x00, // qx 0.0
+            0x00, 0x00, 0x00, 0x3F, // qy 0.5
+            0x00, 0x00, 0x80, 0xBF, // qz -1.0
+            0x00, 0x00, 0x80, 0x3F, // qw 1.0
+            0x00, 0x00, 0x40, 0x40, // accuracy 3.0
+        ];
+        assert_eq!(buf, expected);
+    }
+
     #[test]
     fn opentrack_layout() {
-        let p = OpentrackPose { x: 0.0, y: 0.0, z: 0.0, yaw: 12.5, pitch: -3.25, roll: 1.0 };
+        let p = OpentrackPose {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            yaw: 12.5,
+            pitch: -3.25,
+            roll: 1.0,
+        };
         let mut buf = [0u8; OPENTRACK_PACKET_LEN];
         encode_opentrack(&p, &mut buf);
         assert_eq!(buf.len(), 48);

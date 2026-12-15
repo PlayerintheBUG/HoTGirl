@@ -1,4 +1,5 @@
-//! Reads a CSV recorded by hotgirl-app (recv_ns,event_ns,seq,qx,qy,qz,qw)
+//! Reads a CSV recorded by hotgirl-app
+//! (recv_ns,event_ns,seq,qx,qy,qz,qw,accuracy; a header line is skipped)
 //! and prints measurement statistics: rate, packet loss, jitter, transport
 //! delay and yaw drift.
 //!
@@ -6,7 +7,7 @@
 
 use std::io::{BufRead, BufReader};
 
-use hotgirl_core::quat_to_pose;
+use hotgirl_core::HeadFrame;
 
 struct Row {
     recv_ns: i64,
@@ -16,7 +17,9 @@ struct Row {
 }
 
 fn main() {
-    let path = std::env::args().nth(1).expect("usage: analyze-log <file.csv>");
+    let path = std::env::args()
+        .nth(1)
+        .expect("usage: analyze-log <file.csv>");
     let file = std::fs::File::open(&path).expect("open csv");
     let rows: Vec<Row> = BufReader::new(file)
         .lines()
@@ -65,10 +68,10 @@ fn main() {
         .windows(2)
         .map(|p| (p[1].recv_ns - p[0].recv_ns) as f64 / 1e6)
         .collect();
-    deltas.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    deltas.sort_by(|a, b| a.total_cmp(b));
     let mean_ms = deltas.iter().sum::<f64>() / deltas.len() as f64;
     let var = deltas.iter().map(|d| (d - mean_ms).powi(2)).sum::<f64>() / deltas.len() as f64;
-    let p95 = deltas[(deltas.len() as f64 * 0.95) as usize % deltas.len()];
+    let p95 = deltas[((deltas.len() - 1) as f64 * 0.95).round() as usize];
     println!(
         "Inter-arrivo: medio {:.2} ms, jitter (std) {:.2} ms, p95 {:.2} ms, max {:.2} ms",
         mean_ms,
@@ -83,38 +86,95 @@ fn main() {
         .collect();
     let dmean = delays.iter().sum::<f64>() / delays.len() as f64;
     let dvar = delays.iter().map(|d| (d - dmean).powi(2)).sum::<f64>() / delays.len() as f64;
-    println!("Ritardo trasporto (recv−event): medio {:.2} ms, std {:.2} ms", dmean, dvar.sqrt());
+    println!(
+        "Ritardo trasporto (recv−event): medio {:.2} ms, std {:.2} ms",
+        dmean,
+        dvar.sqrt()
+    );
 
-    let yaws: Vec<f64> = rows
+    // Yaw about the true vertical, relative to the first sample.
+    let mut frame = HeadFrame::default();
+    let yaws: Vec<f64> = rows.iter().map(|r| frame.pose(r.quat).yaw_deg).collect();
+    let unwrapped = unwrap_degrees(&yaws);
+
+    // Fit against event time (seconds), not sample index, so lost packets do
+    // not distort the slope.
+    let t0 = rows[0].event_ns;
+    let ts: Vec<f64> = rows
         .iter()
-        .map(|r| quat_to_pose(r.quat).yaw_deg)
+        .map(|r| (r.event_ns - t0) as f64 / 1e9)
         .collect();
-    let mut unwrapped = vec![yaws[0]];
-    for &y in &yaws[1..] {
-        let mut prev = *unwrapped.last().unwrap();
-        while y - prev > 180.0 {
-            prev += 360.0;
+    let (slope_deg_per_s, intercept) = linear_fit(&ts, &unwrapped);
+    println!(
+        "Deriva yaw: {:.3} °/min (fit lineare)",
+        slope_deg_per_s * 60.0
+    );
+
+    let residuals: Vec<f64> = ts
+        .iter()
+        .zip(&unwrapped)
+        .map(|(t, y)| y - (intercept + slope_deg_per_s * t))
+        .collect();
+    let rvar = residuals.iter().map(|d| d.powi(2)).sum::<f64>() / residuals.len() as f64;
+    let rmax = residuals.iter().fold(0.0f64, |m, d| m.max(d.abs()));
+    println!(
+        "Yaw senza deriva: std {:.3}°, max |Δ| {:.3}°",
+        rvar.sqrt(),
+        rmax
+    );
+}
+
+/// Removes the ±360° jumps of an angle series wrapped to (-180, 180].
+fn unwrap_degrees(angles: &[f64]) -> Vec<f64> {
+    let mut out = Vec::with_capacity(angles.len());
+    let mut offset = 0.0;
+    let mut prev: Option<f64> = None;
+    for &a in angles {
+        if let Some(p) = prev {
+            let d = a - p;
+            if d > 180.0 {
+                offset -= 360.0;
+            } else if d < -180.0 {
+                offset += 360.0;
+            }
         }
-        while y - prev < -180.0 {
-            prev -= 360.0;
-        }
-        unwrapped.push(y);
+        prev = Some(a);
+        out.push(a + offset);
     }
-    let n = unwrapped.len() as f64;
-    let xs: Vec<f64> = (0..unwrapped.len()).map(|i| i as f64).collect();
-    let xm = xs.iter().sum::<f64>() / n;
-    let ym = unwrapped.iter().sum::<f64>() / n;
-    let cov: f64 = xs.iter().zip(&unwrapped).map(|(x, y)| (x - xm) * (y - ym)).sum();
-    let varx: f64 = xs.iter().map(|x| (x - xm).powi(2)).sum();
-    let slope_per_sample = cov / varx;
-    let slope_deg_per_min = slope_per_sample * 60.0 * (rows.len() as f64 / duration_s);
-    println!("Deriva yaw: {:.2} °/min (fit lineare)", slope_deg_per_min);
+    out
+}
 
-    let detrended: Vec<f64> = unwrapped
-        .iter()
-        .zip(&xs)
-        .map(|(y, x)| y - slope_per_sample * (x - xm) - ym)
-        .collect();
-    let dvar2 = detrended.iter().map(|d| d.powi(2)).sum::<f64>() / n;
-    println!("Yaw detrended: std {:.3}°, max |Δ| {:.3}°", dvar2.sqrt(), detrended.iter().fold(0.0f64, |m, d| m.max(d.abs())));
+/// Least-squares line `y = intercept + slope * x`; returns `(slope, intercept)`.
+fn linear_fit(xs: &[f64], ys: &[f64]) -> (f64, f64) {
+    let n = xs.len() as f64;
+    let xm = xs.iter().sum::<f64>() / n;
+    let ym = ys.iter().sum::<f64>() / n;
+    let cov: f64 = xs.iter().zip(ys).map(|(x, y)| (x - xm) * (y - ym)).sum();
+    let varx: f64 = xs.iter().map(|x| (x - xm).powi(2)).sum();
+    let slope = if varx > 0.0 { cov / varx } else { 0.0 };
+    (slope, ym - slope * xm)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unwrap_crosses_180() {
+        let got = unwrap_degrees(&[170.0, 179.0, -172.0, -160.0, 175.0]);
+        assert_eq!(got, vec![170.0, 179.0, 188.0, 200.0, 175.0]);
+    }
+
+    #[test]
+    fn unwrap_crosses_minus_180() {
+        let got = unwrap_degrees(&[-170.0, -179.0, 172.0]);
+        assert_eq!(got, vec![-170.0, -179.0, -188.0]);
+    }
+
+    #[test]
+    fn fit_line() {
+        let (slope, intercept) = linear_fit(&[0.0, 1.0, 2.0], &[1.0, 3.0, 5.0]);
+        assert!((slope - 2.0).abs() < 1e-12);
+        assert!((intercept - 1.0).abs() < 1e-12);
+    }
 }

@@ -1,6 +1,6 @@
 # Smartphone Head Tracker – Riepilogo per revisione
 
-Versione 0.2 · 11 novembre 2026 · Bozza di progetto per raccogliere opinioni. Stato: solo progettazione, nessuna implementazione e nessuna misura ancora.
+Versione 0.2 · 11 novembre 2026 · Bozza di progetto per raccogliere opinioni. Stato: documento di progetto iniziale. Lo stato attuale dell'implementazione è nel [README](../README.md).
 
 ## 1. Obiettivo in breve
 

@@ -1,82 +1,137 @@
-use std::io::BufWriter;
-use std::net::UdpSocket;
+use std::io::{BufWriter, Write};
+use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hotgirl_core::{ClockSync, Pose, SampleBuffer, quat_to_pose};
-use hotgirl_protocol::{
-    OpentrackPose, Packet, Ping, PING_PAYLOAD_LEN, OPENTRACK_PACKET_LEN,
-};
+use hotgirl_core::{ClockSync, ForwardAxis, HeadFrame, Pose, SampleBuffer};
+use hotgirl_protocol::{OpentrackPose, Packet, Ping, OPENTRACK_PACKET_LEN, PING_PAYLOAD_LEN};
+
+/// After this long without samples the phone counts as disconnected and
+/// nothing is sent to opentrack.
+const STALE_AFTER: Duration = Duration::from_millis(250);
+/// How often the CSV recording is flushed to disk.
+const FLUSH_EVERY: Duration = Duration::from_secs(1);
+
+type Recorder = BufWriter<std::fs::File>;
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
-    let listen_port: u16 = args
-        .get(1)
-        .map(|s| s.parse().expect("listen port must be a number"))
-        .unwrap_or(5555);
-    let record_file = args.get(2).map(std::path::PathBuf::from);
+    let listen_port: u16 = match args.get(1).map(|s| s.parse()) {
+        None => 5555,
+        Some(Ok(port)) => port,
+        Some(Err(_)) => {
+            eprintln!("uso: hotgirl-app [porta=5555] [registrazione.csv]");
+            std::process::exit(2);
+        }
+    };
+
+    let recorder = match args.get(2) {
+        None => None,
+        Some(path) => match std::fs::File::create(path) {
+            Ok(file) => {
+                let mut writer = BufWriter::new(file);
+                if let Err(e) = writeln!(writer, "recv_ns,event_ns,seq,qx,qy,qz,qw,accuracy") {
+                    eprintln!("impossibile scrivere {path}: {e}");
+                    std::process::exit(1);
+                }
+                Some(writer)
+            }
+            Err(e) => {
+                eprintln!("impossibile creare {path}: {e}");
+                std::process::exit(1);
+            }
+        },
+    };
+
+    let socket = match UdpSocket::bind(("0.0.0.0", listen_port)) {
+        Ok(s) => Arc::new(s),
+        Err(e) => {
+            eprintln!("impossibile ascoltare sulla porta UDP {listen_port}: {e}");
+            std::process::exit(1);
+        }
+    };
 
     let epoch = Instant::now();
-    let state = Arc::new(AppState::new());
-    let socket =
-        Arc::new(UdpSocket::bind(("0.0.0.0", listen_port)).expect("bind UDP listen socket"));
-
-    let recorder = Arc::new(Mutex::new(
-        record_file
-            .map(|path| {
-                std::fs::File::create(&path)
-                    .map(BufWriter::new)
-                    .expect("create record file")
-            }),
-    ));
+    let state = Arc::new(AppState::new(recorder));
 
     let rx_state = Arc::clone(&state);
     let rx_socket = Arc::clone(&socket);
-    let rx_recorder = Arc::clone(&recorder);
-    thread::spawn(move || receive_loop(rx_socket, rx_state, epoch, rx_recorder));
+    thread::spawn(move || receive_loop(rx_socket, rx_state, epoch));
 
     let tx_state = Arc::clone(&state);
     let tx_socket = Arc::clone(&socket);
     thread::spawn(move || ping_loop(tx_socket, tx_state, epoch));
 
     let ot_state = Arc::clone(&state);
-    thread::spawn(move || opentrack_loop(ot_state));
+    thread::spawn(move || opentrack_loop(ot_state, epoch));
 
     let ui_state = Arc::clone(&state);
     let mut options = eframe::NativeOptions::default();
-    options.viewport.inner_size = Some((520.0, 360.0).into());
-    eframe::run_native(
+    options.viewport.inner_size = Some((560.0, 420.0).into());
+    let result = eframe::run_native(
         "HoTGirl",
         options,
-        Box::new(move |_cc| Ok(Box::new(App { state: ui_state }))),
-    )
+        Box::new(move |_cc| {
+            Ok(Box::new(App {
+                state: ui_state,
+                epoch,
+            }))
+        }),
+    );
+
+    // The receive thread is still running: flush here so the tail of the
+    // recording is not lost when the window closes.
+    if let Some(writer) = state.recorder.lock().unwrap().as_mut() {
+        let _ = writer.flush();
+    }
+    result
 }
 
 pub struct AppState {
     pub clock_sync: Mutex<ClockSync>,
     pub buffer: Mutex<SampleBuffer>,
-    pub phone_addr: Mutex<Option<std::net::SocketAddr>>,
+    pub head: Mutex<HeadFrame>,
+    /// The phone we listen to. Set by the first valid packet, then only
+    /// packets from the same IP are accepted until "Dimentica telefono".
+    pub phone_addr: Mutex<Option<SocketAddr>>,
     pub pose: Mutex<Pose>,
+    /// Incremented each time `pose` is updated from a new sample.
+    pub pose_version: AtomicU64,
     pub stats: Stats,
     pub opentrack_enabled: AtomicBool,
     pub opentrack_addr: Mutex<String>,
-    pub recorder: Mutex<Option<BufWriter<std::fs::File>>>,
+    pub recorder: Mutex<Option<Recorder>>,
 }
 
 impl AppState {
-    fn new() -> Self {
+    fn new(recorder: Option<Recorder>) -> Self {
         Self {
             clock_sync: Mutex::new(ClockSync::new()),
             buffer: Mutex::new(SampleBuffer::new(4096)),
+            head: Mutex::new(HeadFrame::default()),
             phone_addr: Mutex::new(None),
             pose: Mutex::new(Pose::default()),
+            pose_version: AtomicU64::new(0),
             stats: Stats::default(),
             opentrack_enabled: AtomicBool::new(false),
             opentrack_addr: Mutex::new("127.0.0.1:4242".to_string()),
-            recorder: Mutex::new(None),
+            recorder: Mutex::new(recorder),
         }
+    }
+
+    /// Forgets the paired phone and everything learned from it.
+    fn forget_phone(&self) {
+        *self.phone_addr.lock().unwrap() = None;
+        *self.clock_sync.lock().unwrap() = ClockSync::new();
+        self.buffer.lock().unwrap().clear();
+        self.head.lock().unwrap().recenter();
+    }
+
+    fn is_stale(&self, epoch: &Instant) -> bool {
+        let last = self.stats.last_sample_ms.load(Ordering::Relaxed);
+        last == 0 || epoch.elapsed().as_millis() as u64 > last + STALE_AFTER.as_millis() as u64
     }
 }
 
@@ -84,12 +139,18 @@ impl AppState {
 pub struct Stats {
     pub valid_packets: AtomicU64,
     pub invalid_packets: AtomicU64,
+    /// Valid packets from an address other than the paired phone.
+    pub foreign_packets: AtomicU64,
     pub samples: AtomicU64,
-    pub last_recv_ms: AtomicU64,
+    /// Samples dropped because older than the latest one (late datagrams).
+    pub late_samples: AtomicU64,
+    /// Milliseconds since start at the last accepted sample, 0 = never.
+    pub last_sample_ms: AtomicU64,
 }
 
 struct App {
     state: Arc<AppState>,
+    epoch: Instant,
 }
 
 impl eframe::App for App {
@@ -102,10 +163,40 @@ impl eframe::App for App {
 
             ui.horizontal(|ui| {
                 ui.label("Telefono:");
-                match *state.phone_addr.lock().unwrap() {
-                    Some(addr) => ui.label(addr.to_string()),
-                    None => ui.weak("non connesso"),
-                };
+                let addr = *state.phone_addr.lock().unwrap();
+                match addr {
+                    Some(addr) => {
+                        ui.label(addr.to_string());
+                        if state.is_stale(&self.epoch) {
+                            ui.colored_label(egui::Color32::YELLOW, "(nessun dato)");
+                        }
+                        if ui.button("Dimentica telefono").clicked() {
+                            state.forget_phone();
+                        }
+                    }
+                    None => {
+                        ui.weak("in attesa del primo pacchetto");
+                    }
+                }
+            });
+
+            ui.horizontal(|ui| {
+                ui.label("Montaggio:");
+                let current = state.head.lock().unwrap().forward();
+                let mut selected = current;
+                egui::ComboBox::from_id_salt("forward_axis")
+                    .selected_text(selected.label())
+                    .show_ui(ui, |ui| {
+                        for axis in ForwardAxis::ALL {
+                            ui.selectable_value(&mut selected, axis, axis.label());
+                        }
+                    });
+                if selected != current {
+                    state.head.lock().unwrap().set_forward(selected);
+                }
+                if ui.button("Ricentra").clicked() {
+                    state.head.lock().unwrap().recenter();
+                }
             });
 
             let pose = *state.pose.lock().unwrap();
@@ -122,19 +213,33 @@ impl eframe::App for App {
             });
 
             ui.separator();
+            let stats = &state.stats;
             ui.horizontal(|ui| {
                 ui.label("Pacchetti validi:");
-                ui.label(state.stats.valid_packets.load(Ordering::Relaxed).to_string());
+                ui.label(stats.valid_packets.load(Ordering::Relaxed).to_string());
                 ui.label("non validi:");
-                ui.label(state.stats.invalid_packets.load(Ordering::Relaxed).to_string());
-                ui.label("campioni:");
-                ui.label(state.stats.samples.load(Ordering::Relaxed).to_string());
+                ui.label(stats.invalid_packets.load(Ordering::Relaxed).to_string());
+                ui.label("da altri mittenti:");
+                ui.label(stats.foreign_packets.load(Ordering::Relaxed).to_string());
+            });
+            ui.horizontal(|ui| {
+                ui.label("Campioni:");
+                ui.label(stats.samples.load(Ordering::Relaxed).to_string());
+                ui.label("fuori ordine scartati:");
+                ui.label(stats.late_samples.load(Ordering::Relaxed).to_string());
             });
 
-            if let Some(offset) = state.clock_sync.lock().unwrap().offset_ns() {
-                ui.label(format!("Offset orologi (telefono−PC): {offset} ns"));
-            } else {
-                ui.weak("Offset orologi: in attesa di pong");
+            let sync = state.clock_sync.lock().unwrap().clone();
+            match (sync.offset_ns(), sync.best_rtt_ns()) {
+                (Some(offset), Some(rtt)) => {
+                    ui.label(format!(
+                        "Offset orologi (telefono−PC): {offset} ns, RTT minimo {:.2} ms",
+                        rtt as f64 / 1e6
+                    ));
+                }
+                _ => {
+                    ui.weak("Offset orologi: in attesa di pong");
+                }
             }
 
             ui.separator();
@@ -145,7 +250,10 @@ impl eframe::App for App {
                 }
                 let mut addr = state.opentrack_addr.lock().unwrap().clone();
                 if ui.text_edit_singleline(&mut addr).changed() {
-                    *state.opentrack_addr.lock().unwrap() = addr;
+                    *state.opentrack_addr.lock().unwrap() = addr.clone();
+                }
+                if addr.parse::<SocketAddr>().is_err() {
+                    ui.colored_label(egui::Color32::RED, "indirizzo non valido");
                 }
             });
 
@@ -169,17 +277,17 @@ fn pc_now_ns(epoch: &Instant) -> i64 {
     epoch.elapsed().as_nanos() as i64
 }
 
-fn receive_loop(
-    socket: Arc<UdpSocket>,
-    state: Arc<AppState>,
-    epoch: Instant,
-    recorder: Arc<Mutex<Option<BufWriter<std::fs::File>>>>,
-) {
+fn receive_loop(socket: Arc<UdpSocket>, state: Arc<AppState>, epoch: Instant) {
     let mut buf = [0u8; 1500];
+    let mut last_flush = Instant::now();
     loop {
         let (len, addr) = match socket.recv_from(&mut buf) {
             Ok(x) => x,
-            Err(_) => continue,
+            Err(e) => {
+                eprintln!("recv_from: {e}");
+                thread::sleep(Duration::from_millis(10));
+                continue;
+            }
         };
         let packet = match hotgirl_protocol::decode(&buf[..len]) {
             Ok(p) => p,
@@ -188,31 +296,50 @@ fn receive_loop(
                 continue;
             }
         };
+
+        {
+            let mut phone = state.phone_addr.lock().unwrap();
+            match *phone {
+                // Pair by IP only: restarting the Android service opens a new
+                // socket with a new source port.
+                Some(paired) if paired.ip() != addr.ip() => {
+                    state.stats.foreign_packets.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                _ => *phone = Some(addr),
+            }
+        }
         state.stats.valid_packets.fetch_add(1, Ordering::Relaxed);
-        state.stats.last_recv_ms.store(epoch.elapsed().as_millis() as u64, Ordering::Relaxed);
-        *state.phone_addr.lock().unwrap() = Some(addr);
 
         match packet {
             Packet::Sample(sample) => {
                 state.stats.samples.fetch_add(1, Ordering::Relaxed);
-                let offset = state.clock_sync.lock().unwrap().offset_ns().unwrap_or(0);
-                let event_pc = sample.event_ts_ns - offset;
-                state.buffer.lock().unwrap().push(event_pc, sample);
-                *state.pose.lock().unwrap() = quat_to_pose(sample.quat);
-                if let Some(writer) = recorder.lock().unwrap().as_mut() {
-                    use std::io::Write;
+                if !state.buffer.lock().unwrap().push(sample) {
+                    state.stats.late_samples.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                let pose = state.head.lock().unwrap().pose(sample.quat);
+                *state.pose.lock().unwrap() = pose;
+                state.pose_version.fetch_add(1, Ordering::Release);
+                state
+                    .stats
+                    .last_sample_ms
+                    .store(epoch.elapsed().as_millis().max(1) as u64, Ordering::Relaxed);
+
+                if let Some(writer) = state.recorder.lock().unwrap().as_mut() {
                     let recv_ns = pc_now_ns(&epoch);
+                    let offset = state.clock_sync.lock().unwrap().offset_ns().unwrap_or(0);
+                    let event_pc = sample.event_ts_ns - offset;
                     let q = sample.quat;
                     let _ = writeln!(
                         writer,
                         "{recv_ns},{event_pc},{},{},{},{},{},{}",
-                        sample.seq,
-                        q[0],
-                        q[1],
-                        q[2],
-                        q[3],
-                        sample.accuracy
+                        sample.seq, q[0], q[1], q[2], q[3], sample.accuracy
                     );
+                    if last_flush.elapsed() >= FLUSH_EVERY {
+                        let _ = writer.flush();
+                        last_flush = Instant::now();
+                    }
                 }
             }
             Packet::Pong(pong) => {
@@ -227,7 +354,8 @@ fn receive_loop(
 fn ping_loop(socket: Arc<UdpSocket>, state: Arc<AppState>, epoch: Instant) {
     let mut seq: u16 = 0;
     loop {
-        if let Some(addr) = *state.phone_addr.lock().unwrap() {
+        let phone = *state.phone_addr.lock().unwrap();
+        if let Some(addr) = phone {
             let t_pc = pc_now_ns(&epoch);
             let mut buf = [0u8; hotgirl_protocol::HEADER_LEN + PING_PAYLOAD_LEN];
             hotgirl_protocol::encode_ping(seq, t_pc, &Ping { t_pc_ns: t_pc }, &mut buf);
@@ -238,12 +366,39 @@ fn ping_loop(socket: Arc<UdpSocket>, state: Arc<AppState>, epoch: Instant) {
     }
 }
 
-fn opentrack_loop(state: Arc<AppState>) {
+/// Sends each new pose to opentrack once, and nothing while the phone is
+/// silent, so opentrack does not keep a frozen head.
+fn opentrack_loop(state: Arc<AppState>, epoch: Instant) {
+    let socket = match UdpSocket::bind("0.0.0.0:0") {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("opentrack: impossibile creare il socket: {e}");
+            return;
+        }
+    };
+    let mut sent_version = 0u64;
+    let mut addr_text = String::new();
+    let mut target: Option<SocketAddr> = None;
     loop {
-        thread::sleep(Duration::from_millis(5));
-        if !state.opentrack_enabled.load(Ordering::Relaxed) {
+        thread::sleep(Duration::from_millis(2));
+        if !state.opentrack_enabled.load(Ordering::Relaxed) || state.is_stale(&epoch) {
             continue;
         }
+        let version = state.pose_version.load(Ordering::Acquire);
+        if version == sent_version {
+            continue;
+        }
+        sent_version = version;
+
+        {
+            let current = state.opentrack_addr.lock().unwrap();
+            if *current != addr_text {
+                addr_text = current.clone();
+                target = addr_text.parse().ok();
+            }
+        }
+        let Some(target) = target else { continue };
+
         let pose = *state.pose.lock().unwrap();
         let ot = OpentrackPose {
             x: pose.x,
@@ -255,9 +410,6 @@ fn opentrack_loop(state: Arc<AppState>) {
         };
         let mut buf = [0u8; OPENTRACK_PACKET_LEN];
         hotgirl_protocol::encode_opentrack(&ot, &mut buf);
-        let addr = state.opentrack_addr.lock().unwrap().clone();
-        if let Ok(target) = addr.parse::<std::net::SocketAddr>() {
-            let _ = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| s.send_to(&buf, target));
-        }
+        let _ = socket.send_to(&buf, target);
     }
 }

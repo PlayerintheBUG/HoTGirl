@@ -1456,6 +1456,7 @@ dependencies = [
  "egui",
  "hotgirl-core",
  "hotgirl-protocol",
+ "nalgebra",
 ]
 
 [[package]]
