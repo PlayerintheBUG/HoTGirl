@@ -202,6 +202,20 @@ pub enum ForwardAxis {
 }
 
 impl ForwardAxis {
+    /// Stable name for configuration files.
+    pub fn id(self) -> &'static str {
+        match self {
+            ForwardAxis::ScreenOut => "screen_out",
+            ForwardAxis::ScreenIn => "screen_in",
+            ForwardAxis::Top => "top",
+            ForwardAxis::Bottom => "bottom",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.id() == id)
+    }
+
     pub const ALL: [ForwardAxis; 4] = [
         ForwardAxis::ScreenOut,
         ForwardAxis::ScreenIn,
@@ -271,6 +285,23 @@ impl HeadFrame {
 
     pub fn is_centered(&self) -> bool {
         self.reference.is_some()
+    }
+
+    /// The phone orientation that is the center, as `[x, y, z, w]`.
+    pub fn reference(&self) -> Option<[f64; 4]> {
+        self.reference.map(|q| [q.i, q.j, q.k, q.w])
+    }
+
+    /// Restores a center saved with [`reference`](Self::reference), so that
+    /// poses are measured in the same frame as in an earlier session. The
+    /// phone's fused orientation keeps its yaw reference only while its
+    /// sensor runs, so after a phone restart the frame can differ by a turn
+    /// around the vertical: re-anchoring corrects exactly that.
+    pub fn restore_reference(&mut self, xyzw: [f64; 4]) {
+        let q = UnitQuaternion::from_quaternion(nalgebra::Quaternion::new(
+            xyzw[3], xyzw[0], xyzw[1], xyzw[2],
+        ));
+        self.set_reference(q);
     }
 
     /// Head pose for a phone quaternion. The first sample after construction
@@ -506,5 +537,25 @@ mod tests {
         assert_pose(frame.pose(to_wire(turn * flat)), -25.0, 0.0, 0.0);
         frame.recenter();
         assert_pose(frame.pose(to_wire(turn * flat)), 0.0, 0.0, 0.0);
+    }
+
+    #[test]
+    fn restored_reference_gives_the_same_frame() {
+        let mut frame = HeadFrame::new(ForwardAxis::ScreenOut);
+        let start = UnitQuaternion::from_euler_angles(0.3, -0.2, 1.1);
+        frame.pose(to_wire(start));
+        let saved = frame.reference().unwrap();
+        let q = UnitQuaternion::from_euler_angles(0.1, 0.25, 0.7);
+        let before = frame.pose(to_wire(q));
+        let mut other = HeadFrame::new(ForwardAxis::ScreenOut);
+        other.restore_reference(saved);
+        let after = other.pose(to_wire(q));
+        assert!((before.yaw_deg - after.yaw_deg).abs() < 1e-3);
+        assert!((before.pitch_deg - after.pitch_deg).abs() < 1e-3);
+        assert!((before.roll_deg - after.roll_deg).abs() < 1e-3);
+        assert_eq!(
+            ForwardAxis::from_id(ForwardAxis::Top.id()),
+            Some(ForwardAxis::Top)
+        );
     }
 }

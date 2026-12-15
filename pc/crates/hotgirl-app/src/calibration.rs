@@ -154,6 +154,11 @@ impl CalibrationUi {
             .monitors
             .get(self.monitor)
             .cloned();
+        {
+            let cfg = state.config.lock().unwrap();
+            self.diagonal_in = cfg.diagonal_in;
+            self.dense_grid = cfg.dense_grid;
+        }
         state
             .pointer_flags
             .calibrating
@@ -299,7 +304,12 @@ impl CalibrationUi {
 
         self.handle_keys(ctx, state, size);
         self.advance_capture(state, size);
-        self.filter.params = state.pointer.lock().unwrap().filter_params;
+        let (params, filter_on) = {
+            let cfg = state.config.lock().unwrap();
+            (cfg.filter_params(), cfg.filter_enabled)
+        };
+        self.filter.params = params;
+        self.filter_enabled = filter_on;
         let live = if self.show_live && !stale {
             self.live_point(state)
         } else {
@@ -402,7 +412,7 @@ impl CalibrationUi {
             )
         });
         if f_key {
-            self.filter_enabled = !self.filter_enabled;
+            crate::pointer::run_action(state, crate::hotkeys::Action::ToggleFilter);
         }
         // A = re-anchor, from the result, test or drift screens.
         if a_key
@@ -616,6 +626,7 @@ impl CalibrationUi {
             calibration: best.calibration.clone(),
             rms_deg: best.loo_rms_deg(),
         });
+        state.pointer_flags.dirty.store(true, Ordering::Release);
         self.message = format!("Calibrazione salvata per il mouse su {}", monitor.name);
     }
 
@@ -636,6 +647,7 @@ impl CalibrationUi {
             Phase::SetAnchor => {
                 ps.anchor = Some((corrected, nose));
                 drop(ps);
+                state.pointer_flags.dirty.store(true, Ordering::Release);
                 self.log_row(target, size, m, None);
                 self.message =
                     "Adesivo registrato. Da ora A (o Ctrl+Alt+A ovunque) = riancora puntando l'adesivo."
@@ -647,6 +659,7 @@ impl CalibrationUi {
                     return;
                 };
                 drop(ps);
+                state.pointer_flags.dirty.store(true, Ordering::Release);
                 self.filter.reset();
                 self.filtered = None;
                 self.log_row(target, size, m, Some((f64::NAN, moved)));

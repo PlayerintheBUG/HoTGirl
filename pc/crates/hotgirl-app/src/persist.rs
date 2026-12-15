@@ -1,0 +1,369 @@
+//! What survives a restart, in `~/.config/hotgirl/`:
+//!
+//! - `config.json`: hotkeys and options;
+//! - `calibrazione.json`: the head frame's center, the monitor calibrations,
+//!   the sticker and the re-anchoring correction.
+//!
+//! Restoring the center keeps every calibration valid while the phone app
+//! keeps running. After the phone app restarts, its yaw reference changes:
+//! one re-anchoring on the sticker fixes that.
+
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+
+use hotgirl_core::calib::{Calibration, Geometry, Model, PivotGeometry};
+use hotgirl_core::ForwardAxis;
+use nalgebra::{Matrix3, Quaternion, Rotation3, UnitQuaternion, Vector3};
+use serde::{Deserialize, Serialize};
+
+use crate::hotkeys::{self, HotkeyEntry};
+use crate::pointer::{Monitor, MonitorCal};
+use crate::AppState;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub hotkeys: Vec<HotkeyEntry>,
+    pub filter_enabled: bool,
+    pub filter_min_cutoff: f64,
+    pub filter_beta: f64,
+    pub pause_on_mouse: bool,
+    /// Head turn (degrees) that ends a pause caused by the real mouse.
+    pub resume_deg: f64,
+    pub diagonal_in: f64,
+    pub dense_grid: bool,
+    pub opentrack_addr: String,
+    /// Turn the mouse on at start when calibrations were restored.
+    pub mouse_on_at_start: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            hotkeys: hotkeys::defaults(),
+            filter_enabled: true,
+            filter_min_cutoff: 1.0,
+            filter_beta: 0.01,
+            pause_on_mouse: true,
+            resume_deg: 4.0,
+            diagonal_in: 27.0,
+            dense_grid: false,
+            opentrack_addr: "127.0.0.1:4242".into(),
+            mouse_on_at_start: false,
+        }
+    }
+}
+
+impl Config {
+    pub fn filter_params(&self) -> hotgirl_core::filter::OneEuroParams {
+        hotgirl_core::filter::OneEuroParams {
+            min_cutoff: self.filter_min_cutoff,
+            beta: self.filter_beta,
+            ..Default::default()
+        }
+    }
+}
+
+fn dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("hotgirl"))
+}
+
+pub fn config_path() -> Option<PathBuf> {
+    dir().map(|d| d.join("config.json"))
+}
+
+fn state_path() -> Option<PathBuf> {
+    dir().map(|d| d.join("calibrazione.json"))
+}
+
+pub fn load_config() -> Config {
+    let mut cfg: Config = config_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    hotkeys::complete(&mut cfg.hotkeys);
+    cfg
+}
+
+fn write(path: Option<PathBuf>, text: String) -> Result<(), String> {
+    let path = path.ok_or("cartella di configurazione sconosciuta")?;
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    // Write then rename, so a crash never leaves half a file.
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SavedMonitor {
+    name: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum SavedGeometry {
+    Homography {
+        /// Row-major.
+        h: [f64; 9],
+        n0: [f64; 3],
+    },
+    Pivot {
+        n0: [f64; 3],
+        eye: [f64; 3],
+        center: [f64; 3],
+        ex: [f64; 3],
+        ey: [f64; 3],
+        ref_px: [f64; 2],
+        mm_per_px: f64,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SavedCal {
+    monitor: SavedMonitor,
+    model: String,
+    rms_deg: f64,
+    geometry: SavedGeometry,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SavedState {
+    forward: String,
+    /// Head frame center, phone quaternion `[x, y, z, w]`.
+    reference: Option<[f64; 4]>,
+    cals: Vec<SavedCal>,
+    /// Sticker: corrected head rotation `[x, y, z, w]` and nose direction.
+    anchor: Option<([f64; 4], [f64; 3])>,
+    correction: [f64; 4],
+}
+
+fn v3(v: &Vector3<f64>) -> [f64; 3] {
+    [v.x, v.y, v.z]
+}
+
+fn to_v3(a: [f64; 3]) -> Vector3<f64> {
+    Vector3::new(a[0], a[1], a[2])
+}
+
+fn rot_to(r: &Rotation3<f64>) -> [f64; 4] {
+    let q = UnitQuaternion::from_rotation_matrix(r);
+    [q.i, q.j, q.k, q.w]
+}
+
+fn to_rot(a: [f64; 4]) -> Rotation3<f64> {
+    UnitQuaternion::from_quaternion(Quaternion::new(a[3], a[0], a[1], a[2])).to_rotation_matrix()
+}
+
+fn save_cal(c: &MonitorCal) -> SavedCal {
+    let geometry = match &c.calibration.geometry {
+        Geometry::Homography { h, n0 } => SavedGeometry::Homography {
+            h: [
+                h[(0, 0)],
+                h[(0, 1)],
+                h[(0, 2)],
+                h[(1, 0)],
+                h[(1, 1)],
+                h[(1, 2)],
+                h[(2, 0)],
+                h[(2, 1)],
+                h[(2, 2)],
+            ],
+            n0: v3(n0),
+        },
+        Geometry::Pivot(g) => SavedGeometry::Pivot {
+            n0: v3(&g.n0),
+            eye: v3(&g.eye),
+            center: v3(&g.center),
+            ex: v3(&g.ex),
+            ey: v3(&g.ey),
+            ref_px: g.ref_px,
+            mm_per_px: g.mm_per_px,
+        },
+    };
+    let m = &c.monitor;
+    SavedCal {
+        monitor: SavedMonitor {
+            name: m.name.clone(),
+            x: m.x,
+            y: m.y,
+            w: m.w,
+            h: m.h,
+        },
+        model: c.calibration.model.id().into(),
+        rms_deg: c.rms_deg,
+        geometry,
+    }
+}
+
+fn load_cal(s: SavedCal) -> Option<MonitorCal> {
+    let geometry = match s.geometry {
+        SavedGeometry::Homography { h, n0 } => Geometry::Homography {
+            h: Matrix3::from_row_slice(&h),
+            n0: to_v3(n0),
+        },
+        SavedGeometry::Pivot {
+            n0,
+            eye,
+            center,
+            ex,
+            ey,
+            ref_px,
+            mm_per_px,
+        } => Geometry::Pivot(PivotGeometry {
+            n0: to_v3(n0),
+            eye: to_v3(eye),
+            center: to_v3(center),
+            ex: to_v3(ex),
+            ey: to_v3(ey),
+            ref_px,
+            mm_per_px,
+        }),
+    };
+    Some(MonitorCal {
+        monitor: Monitor {
+            name: s.monitor.name,
+            x: s.monitor.x,
+            y: s.monitor.y,
+            w: s.monitor.w,
+            h: s.monitor.h,
+        },
+        calibration: Calibration {
+            model: Model::from_id(&s.model)?,
+            geometry,
+        },
+        rms_deg: s.rms_deg,
+    })
+}
+
+/// Saves the configuration and the calibrations.
+pub fn save_all(state: &AppState) -> Result<(), String> {
+    let cfg = state.config.lock().unwrap().clone();
+    write(
+        config_path(),
+        serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?,
+    )?;
+    let head = state.head.lock().unwrap().clone();
+    let ps = state.pointer.lock().unwrap();
+    let saved = SavedState {
+        forward: head.forward().id().into(),
+        reference: head.reference(),
+        cals: ps.cals.iter().map(save_cal).collect(),
+        anchor: ps.anchor.map(|(r, n)| (rot_to(&r), v3(&n))),
+        correction: rot_to(&ps.correction),
+    };
+    drop(ps);
+    write(
+        state_path(),
+        serde_json::to_string_pretty(&saved).map_err(|e| e.to_string())?,
+    )
+}
+
+/// Restores the head frame and the calibrations of the monitors that are
+/// still connected with the same geometry. Returns a message for the user.
+pub fn restore(state: &AppState) -> Option<String> {
+    let text = std::fs::read_to_string(state_path()?).ok()?;
+    let saved: SavedState = serde_json::from_str(&text).ok()?;
+    let forward = ForwardAxis::from_id(&saved.forward)?;
+    let reference = saved.reference?;
+    {
+        let mut head = state.head.lock().unwrap();
+        head.set_forward(forward);
+        head.restore_reference(reference);
+    }
+    let mut ps = state.pointer.lock().unwrap();
+    let mut skipped = Vec::new();
+    for c in saved.cals {
+        let name = c.monitor.name.clone();
+        let Some(cal) = load_cal(c) else {
+            skipped.push(name);
+            continue;
+        };
+        let same = ps.monitors.contains(&cal.monitor);
+        if same {
+            ps.cals.push(cal);
+        } else {
+            skipped.push(name);
+        }
+    }
+    ps.anchor = saved.anchor.map(|(r, n)| (to_rot(r), to_v3(n)));
+    ps.correction = to_rot(saved.correction);
+    let n = ps.cals.len();
+    drop(ps);
+    if n == 0 {
+        return None;
+    }
+    let mut msg = format!(
+        "Calibrazioni ripristinate ({n} monitor). Se il cursore è spostato, punta l'adesivo e riancora."
+    );
+    if !skipped.is_empty() {
+        msg.push_str(&format!(
+            " Scartate perché il monitor è cambiato: {}.",
+            skipped.join(", ")
+        ));
+    }
+    Some(msg)
+}
+
+/// Saves if something changed since the last save.
+pub fn save_if_dirty(state: &AppState) {
+    if state.pointer_flags.dirty.swap(false, Ordering::AcqRel) {
+        if let Err(e) = save_all(state) {
+            state.pointer.lock().unwrap().last_message = format!("Salvataggio fallito: {e}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calibration_roundtrip() {
+        let cal = MonitorCal {
+            monitor: Monitor {
+                name: "DP-1".into(),
+                x: 2048.0,
+                y: 0.0,
+                w: 2048.0,
+                h: 1152.0,
+            },
+            calibration: Calibration {
+                model: Model::B,
+                geometry: Geometry::Homography {
+                    h: Matrix3::new(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 1.0),
+                    n0: Vector3::new(0.1, -0.2, -0.97),
+                },
+            },
+            rms_deg: 2.5,
+        };
+        let json = serde_json::to_string(&save_cal(&cal)).unwrap();
+        let back = load_cal(serde_json::from_str(&json).unwrap()).unwrap();
+        assert_eq!(back.calibration, cal.calibration);
+        assert_eq!(back.monitor, cal.monitor);
+
+        let r = Rotation3::from_euler_angles(0.1, 0.2, -0.3);
+        assert!((to_rot(rot_to(&r)).matrix() - r.matrix()).abs().max() < 1e-12);
+    }
+
+    #[test]
+    fn config_roundtrip_and_defaults() {
+        let cfg = Config::default();
+        let json = serde_json::to_string(&cfg).unwrap();
+        let back: Config = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.hotkeys, cfg.hotkeys);
+        // Missing fields take their default.
+        let partial: Config = serde_json::from_str("{\"filter_beta\": 0.02}").unwrap();
+        assert_eq!(partial.filter_beta, 0.02);
+        assert!(partial.pause_on_mouse);
+    }
+}

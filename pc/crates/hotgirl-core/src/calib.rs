@@ -60,6 +60,21 @@ impl Model {
             Model::C => "C (collo, 11 parametri)",
         }
     }
+
+    /// One-letter name, for configuration files.
+    pub fn id(self) -> &'static str {
+        match self {
+            Model::A => "A",
+            Model::B => "B",
+            Model::C => "C",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        [Model::A, Model::B, Model::C]
+            .into_iter()
+            .find(|m| m.id() == id)
+    }
 }
 
 /// Rotation in the opentrack frame for a pose, `Ry(yaw)·Rx(pitch)·Rz(roll)`,

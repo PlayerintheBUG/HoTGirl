@@ -26,12 +26,11 @@ use hotgirl_core::filter::{OneEuro2, OneEuroParams};
 use hotgirl_core::Pose;
 use nalgebra::{Rotation3, Vector3};
 
+use crate::hotkeys::{self, Action, Binding, Mods};
 use crate::AppState;
 
 /// Name of our virtual device, so that it is not taken for a real mouse.
 const DEVICE_NAME: &str = "HoTGirl head pointer";
-/// Head turn (degrees) that ends a pause caused by the real mouse.
-pub const RESUME_DEG: f64 = 4.0;
 /// A point this far outside the current monitor (logical px) still counts as
 /// on it, so the pointer does not flicker between monitors at the seam.
 const HYSTERESIS_PX: f64 = 40.0;
@@ -87,12 +86,12 @@ pub struct PointerState {
     /// Corrected head rotation while pointing at the sticker, and the nose
     /// direction used for it.
     pub anchor: Option<(Rotation3<f64>, Vector3<f64>)>,
-    pub filter_params: OneEuroParams,
-    pub pause_on_mouse: bool,
     pub status: String,
     pub last_message: String,
     /// Index into `cals` of the monitor the pointer is on.
     pub current: Option<usize>,
+    /// Last pointer position sent, desktop coordinates.
+    pub last_point: Option<[f64; 2]>,
 }
 
 impl Default for PointerState {
@@ -102,11 +101,10 @@ impl Default for PointerState {
             cals: Vec::new(),
             correction: Rotation3::identity(),
             anchor: None,
-            filter_params: OneEuroParams::default(),
-            pause_on_mouse: true,
             status: String::new(),
             last_message: String::new(),
             current: None,
+            last_point: None,
         }
     }
 }
@@ -155,6 +153,10 @@ pub struct PointerFlags {
     pub mouse_motion: AtomicU64,
     /// Set by the re-anchor hotkey, cleared by the pointer thread.
     pub reanchor_request: AtomicBool,
+    /// Set by the "record sticker" hotkey, cleared by the pointer thread.
+    pub sticker_request: AtomicBool,
+    /// Configuration or calibrations changed: save them.
+    pub dirty: AtomicBool,
     /// The full-screen calibration is open: the pointer stays still.
     pub calibrating: AtomicBool,
     pub keyboards: AtomicU64,
@@ -361,7 +363,8 @@ fn start_input_threads(state: Arc<AppState>) {
 
 fn input_loop(mut dev: Device, state: Arc<AppState>) {
     let flags = &state.pointer_flags;
-    let (mut ctrl, mut alt) = ([false; 2], [false; 2]);
+    // Left and right of each modifier.
+    let (mut ctrl, mut alt, mut shift, mut meta) = ([false; 2], [false; 2], [false; 2], [false; 2]);
     loop {
         let events = match dev.fetch_events() {
             Ok(e) => e,
@@ -379,23 +382,81 @@ fn input_loop(mut dev: Device, state: Arc<AppState>) {
                         KeyCode::KEY_RIGHTCTRL => ctrl[1] = down,
                         KeyCode::KEY_LEFTALT => alt[0] = down,
                         KeyCode::KEY_RIGHTALT => alt[1] = down,
+                        KeyCode::KEY_LEFTSHIFT => shift[0] = down,
+                        KeyCode::KEY_RIGHTSHIFT => shift[1] = down,
+                        KeyCode::KEY_LEFTMETA => meta[0] = down,
+                        KeyCode::KEY_RIGHTMETA => meta[1] = down,
                         _ => {}
                     }
                     if value != 1 {
                         continue; // only presses, not repeats or releases
                     }
-                    let combo = (ctrl[0] || ctrl[1]) && (alt[0] || alt[1]);
-                    match code {
-                        KeyCode::KEY_PAUSE => toggle(&state),
-                        KeyCode::KEY_SPACE if combo => toggle(&state),
-                        KeyCode::KEY_A if combo => {
-                            flags.reanchor_request.store(true, Ordering::Release);
-                        }
-                        _ => {}
+                    let name = format!("{code:?}");
+                    if hotkeys::is_modifier(&name) || name.starts_with("BTN_") {
+                        continue;
                     }
+                    let mods = Mods {
+                        ctrl: ctrl[0] || ctrl[1],
+                        alt: alt[0] || alt[1],
+                        shift: shift[0] || shift[1],
+                        meta: meta[0] || meta[1],
+                    };
+                    on_key(&state, mods, &name);
                 }
                 _ => {}
             }
+        }
+    }
+}
+
+/// A key press anywhere: records a new binding, or runs the bound action.
+fn on_key(state: &AppState, mods: Mods, key: &str) {
+    let capturing = state.hotkey_capture.lock().unwrap().take();
+    if let Some(action) = capturing {
+        if key == "KEY_ESC" {
+            return; // cancelled
+        }
+        let binding = Binding::new(mods, key);
+        let mut cfg = state.config.lock().unwrap();
+        for e in cfg.hotkeys.iter_mut() {
+            e.bindings.retain(|b| *b != binding);
+        }
+        if let Some(e) = cfg.hotkeys.iter_mut().find(|e| e.action == action) {
+            e.bindings.push(binding);
+        }
+        drop(cfg);
+        state.pointer_flags.dirty.store(true, Ordering::Release);
+        return;
+    }
+    let action = hotkeys::lookup(&state.config.lock().unwrap().hotkeys, mods, key);
+    if let Some(action) = action {
+        run_action(state, action);
+    }
+}
+
+/// Runs an action, from a hotkey or from a button.
+pub fn run_action(state: &AppState, action: Action) {
+    let flags = &state.pointer_flags;
+    match action {
+        Action::ToggleMouse => toggle(state),
+        Action::Reanchor => flags.reanchor_request.store(true, Ordering::Release),
+        Action::SetSticker => flags.sticker_request.store(true, Ordering::Release),
+        Action::ToggleFilter => {
+            let mut cfg = state.config.lock().unwrap();
+            cfg.filter_enabled = !cfg.filter_enabled;
+            let on = cfg.filter_enabled;
+            drop(cfg);
+            state.pointer.lock().unwrap().last_message = format!(
+                "Filtro anti-tremolio {}",
+                if on { "attivo" } else { "spento" }
+            );
+            flags.dirty.store(true, Ordering::Release);
+        }
+        Action::Recenter => {
+            state.recenter();
+            state.pointer.lock().unwrap().last_message =
+                "Ricentrato: calibrazioni cancellate, vanno rifatte".into();
+            flags.dirty.store(true, Ordering::Release);
         }
     }
 }
@@ -405,7 +466,14 @@ fn toggle(state: &AppState) {
     state.pointer_flags.enabled.store(on, Ordering::Release);
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum AnchorPurpose {
+    Reanchor,
+    SetSticker,
+}
+
 struct AnchorCapture {
+    purpose: AnchorPurpose,
     start: Instant,
     last_version: u64,
     samples: Vec<Pose>,
@@ -425,21 +493,35 @@ fn pointer_loop(state: Arc<AppState>) {
     loop {
         thread::sleep(Duration::from_millis(2));
 
-        // Re-anchoring from the hotkey, whether the mouse is on or not.
-        if flags.reanchor_request.swap(false, Ordering::AcqRel) {
-            let has_anchor = state.pointer.lock().unwrap().anchor.is_some();
-            if has_anchor {
+        crate::persist::save_if_dirty(&state);
+
+        // Sticker hotkeys, whether the mouse is on or not.
+        for (flag, purpose) in [
+            (&flags.reanchor_request, AnchorPurpose::Reanchor),
+            (&flags.sticker_request, AnchorPurpose::SetSticker),
+        ] {
+            if !flag.swap(false, Ordering::AcqRel) {
+                continue;
+            }
+            let mut ps = state.pointer.lock().unwrap();
+            let ready = match purpose {
+                AnchorPurpose::Reanchor => ps.anchor.is_some(),
+                AnchorPurpose::SetSticker => !ps.cals.is_empty(),
+            };
+            if ready {
                 anchor_capture = Some(AnchorCapture {
+                    purpose,
                     start: Instant::now(),
                     last_version: state.pose_version.load(Ordering::Acquire),
                     samples: Vec::new(),
                 });
-                state.pointer.lock().unwrap().last_message =
-                    "Riancoraggio: punta l'adesivo e resta fermo…".into();
+                ps.last_message = "Punta l'adesivo e resta fermo…".into();
             } else {
-                state.pointer.lock().unwrap().last_message =
-                    "Riancoraggio impossibile: registra prima l'adesivo (S nella calibrazione)"
-                        .into();
+                ps.last_message = match purpose {
+                    AnchorPurpose::Reanchor => "Riancoraggio impossibile: registra prima l'adesivo",
+                    AnchorPurpose::SetSticker => "Adesivo: prima calibra almeno un monitor",
+                }
+                .into();
             }
         }
         if let Some(cap) = anchor_capture.as_mut() {
@@ -453,13 +535,24 @@ fn pointer_loop(state: Arc<AppState>) {
             } else if el >= ANCHOR_SETTLE + ANCHOR_AVERAGE {
                 let cap = anchor_capture.take().unwrap();
                 let mut ps = state.pointer.lock().unwrap();
-                match average_pose(&cap.samples) {
-                    Some(p) => {
+                match (average_pose(&cap.samples), cap.purpose) {
+                    (Some(p), AnchorPurpose::Reanchor) => {
                         let moved = ps.reanchor(&p).unwrap_or(0.0);
                         ps.last_message = format!("Riancorato: corretti {moved:.2}°");
                         filter.reset();
+                        flags.dirty.store(true, Ordering::Release);
                     }
-                    None => ps.last_message = "Riancoraggio fallito: nessun dato".into(),
+                    (Some(p), AnchorPurpose::SetSticker) => {
+                        let nose = ps.cals[0].calibration.nose();
+                        let r = ps.corrected(&p);
+                        ps.anchor = Some((r, nose));
+                        ps.last_message = "Adesivo registrato".into();
+                        flags.dirty.store(true, Ordering::Release);
+                    }
+                    (None, _) => {
+                        ps.last_message =
+                            "Adesivo: dati insufficienti (il telefono sta inviando?)".into()
+                    }
                 }
             }
         }
@@ -500,14 +593,23 @@ fn pointer_loop(state: Arc<AppState>) {
 
         // The real mouse takes over until the head turns by RESUME_DEG.
         let motion = flags.mouse_motion.load(Ordering::Relaxed);
+        let (pause_on_mouse, resume_deg, filter_on, params) = {
+            let cfg = state.config.lock().unwrap();
+            (
+                cfg.pause_on_mouse,
+                cfg.resume_deg,
+                cfg.filter_enabled,
+                cfg.filter_params(),
+            )
+        };
         if motion != last_motion {
             last_motion = motion;
-            if ps.pause_on_mouse {
+            if pause_on_mouse {
                 paused_ray = Some(ray);
             }
         }
         if let Some(r0) = paused_ray {
-            if ray.angle(&r0).to_degrees() < RESUME_DEG {
+            if ray.angle(&r0).to_degrees() < resume_deg {
                 ps.status = "in pausa: stai usando il mouse".into();
                 continue;
             }
@@ -520,8 +622,9 @@ fn pointer_loop(state: Arc<AppState>) {
             continue;
         };
         ps.current = Some(idx);
-        filter.params = ps.filter_params;
-        let p = filter.filter(epoch.elapsed().as_secs_f64(), point);
+        filter.params = params;
+        let filtered = filter.filter(epoch.elapsed().as_secs_f64(), point);
+        let p = if filter_on { filtered } else { point };
 
         // (Re)create the device when the desktop changes.
         let Some(bbox) = desktop_box(&ps.monitors) else {
@@ -546,7 +649,9 @@ fn pointer_loop(state: Arc<AppState>) {
             InputEvent::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_X.0, x),
             InputEvent::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_Y.0, y),
         ]);
-        state.pointer.lock().unwrap().status = match res {
+        let mut ps = state.pointer.lock().unwrap();
+        ps.last_point = Some(p);
+        ps.status = match res {
             Ok(()) => format!("attivo su {name} ({x}, {y})"),
             Err(e) => format!("errore uinput: {e}"),
         };

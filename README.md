@@ -128,6 +128,15 @@ I monitor si leggono da `kscreen-doctor -o`.
    il controllo quando giri la testa di più di 4°. I clic si fanno col mouse vero.
 
 Ricentra, il cambio di montaggio e «Dimentica telefono» cancellano le calibrazioni.
-Le calibrazioni non vengono salvate alla chiusura dell'app.
+
+**Tasti rapidi** (pagina «Tasti rapidi», tutti modificabili, più combinazioni per
+azione): attiva/disattiva il mouse (Ctrl+Alt+Spazio, Pausa), riancora (Ctrl+Alt+A),
+registra l'adesivo (Ctrl+Alt+S), filtro sì/no (Ctrl+Alt+F), ricentra (nessun tasto
+predefinito).
+
+**Salvataggio.** Opzioni e tasti in `~/.config/hotgirl/config.json`; centro della testa,
+calibrazioni dei monitor, adesivo e correzione in `~/.config/hotgirl/calibrazione.json`.
+Al riavvio dell'app PC tutto torna valido finché l'app del telefono resta accesa; se
+il telefono è stato riavviato, basta un riancoraggio sull'adesivo.
 
 diventano errore (circa 1 cm sullo schermo per 1 cm di spostamento).
