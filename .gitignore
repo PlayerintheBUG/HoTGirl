@@ -8,3 +8,7 @@ build/
 captures/
 .externalNativeBuild
 .cxx
+
+# Recordings made by the PC app (head poses, tens of MB each)
+pc/*.csv
+hotgirl-calib-*.csv
