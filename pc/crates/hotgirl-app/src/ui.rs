@@ -954,6 +954,71 @@ impl App {
             },
         );
         ui.add_space(10.0);
+        card(
+            ui,
+            tr(
+                "Correzione automatica e clic",
+                "Automatic correction and clicks",
+            ),
+            |ui| {
+                ui.checkbox(
+                    &mut cfg.learn_from_mouse,
+                    tr(
+                        "Impara dalle correzioni col mouse vero",
+                        "Learn from corrections with the real mouse",
+                    ),
+                );
+                hint(
+                    ui,
+                    tr(
+                        "Quando ritocchi il cursore col mouse e poi clicchi, la distanza da dove puntava la testa è l'errore: ogni clic ne corregge una parte. Serve \"Pausa quando usi il mouse vero\" e KDE Plasma 6.",
+                        "When you nudge the cursor with the mouse and then click, the distance from where your head pointed is the error: each click fixes part of it. Needs \"Pause while you use the real mouse\" and KDE Plasma 6.",
+                    ),
+                );
+                ui.add_enabled_ui(cfg.learn_from_mouse, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(tr("Correzione per clic", "Correction per click"));
+                        ui.add(egui::Slider::new(&mut cfg.learn_rate_pct, 5.0..=60.0).suffix(" %"));
+                    });
+                    let (n, last) = self.state.pointer.lock().unwrap().learned;
+                    if n > 0 {
+                        ui.label(trf!(
+                            "Correzioni imparate: {n} · ultima {last:.2}°",
+                            "Corrections learned: {n} · last {last:.2}°"
+                        ));
+                    }
+                });
+                ui.add_space(6.0);
+                ui.checkbox(
+                    &mut cfg.nod_click,
+                    tr(
+                        "Clic con un piccolo cenno della testa in giù",
+                        "Click with a small nod down",
+                    ),
+                );
+                hint(
+                    ui,
+                    tr(
+                        "Abbassa la testa di qualche grado e torna su in fretta: il cursore resta fermo e parte il clic sinistro.",
+                        "Dip your head a few degrees and come back quickly: the cursor stays still and a left click is sent.",
+                    ),
+                );
+                ui.add_enabled_ui(cfg.nod_click, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(tr("Sensibilità", "Sensitivity"));
+                        ui.add(egui::Slider::new(&mut cfg.nod_sensitivity, 0.0..=100.0));
+                    });
+                });
+                hint(
+                    ui,
+                    tr(
+                        "Per cliccare con la tastiera, assegna un tasto a \"Clic sinistro\" nella pagina dei tasti rapidi.",
+                        "To click with the keyboard, bind a key to \"Left click\" on the hotkeys page.",
+                    ),
+                );
+            },
+        );
+        ui.add_space(10.0);
         card(ui, tr("Montaggio del telefono", "Phone mounting"), |ui| {
             let state = &self.state;
             let current = state.head.lock().unwrap().forward();

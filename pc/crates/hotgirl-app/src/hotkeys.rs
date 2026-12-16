@@ -15,16 +15,26 @@ pub enum Action {
     SetSticker,
     ToggleFilter,
     Recenter,
+    /// Held down: the left button is held down (so it can also drag).
+    LeftClick,
+    RightClick,
 }
 
 impl Action {
-    pub const ALL: [Action; 5] = [
+    pub const ALL: [Action; 7] = [
         Action::ToggleMouse,
+        Action::LeftClick,
+        Action::RightClick,
         Action::Reanchor,
         Action::SetSticker,
         Action::ToggleFilter,
         Action::Recenter,
     ];
+
+    /// Actions that last as long as the key is held.
+    pub fn is_held(self) -> bool {
+        matches!(self, Action::LeftClick | Action::RightClick)
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -39,6 +49,8 @@ impl Action {
                 "Ricentra (cancella le calibrazioni)",
                 "Recenter (clears calibrations)",
             ),
+            Action::LeftClick => tr("Clic sinistro", "Left click"),
+            Action::RightClick => tr("Clic destro", "Right click"),
         }
     }
 
@@ -63,6 +75,14 @@ impl Action {
             Action::Recenter => tr(
                 "Nuovo riferimento: poi vanno rifatte le calibrazioni.",
                 "New reference: calibrations must then be redone.",
+            ),
+            Action::LeftClick => tr(
+                "Tenuto premuto = tasto tenuto (trascina). Scegli un tasto che non usi: arriva anche al programma in primo piano.",
+                "Held = button held (drag). Pick a key you do not use: the program in front receives it too.",
+            ),
+            Action::RightClick => tr(
+                "Come il clic sinistro, col tasto destro.",
+                "Like the left click, with the right button.",
             ),
         }
     }
@@ -215,6 +235,14 @@ pub fn defaults() -> Vec<HotkeyEntry> {
         },
         HotkeyEntry {
             action: Action::Recenter,
+            bindings: Vec::new(),
+        },
+        HotkeyEntry {
+            action: Action::LeftClick,
+            bindings: Vec::new(),
+        },
+        HotkeyEntry {
+            action: Action::RightClick,
             bindings: Vec::new(),
         },
     ]

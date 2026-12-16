@@ -131,8 +131,10 @@ Ricentra, il cambio di montaggio e «Dimentica telefono» cancellano le calibraz
 
 **Tasti rapidi** (pagina «Tasti rapidi», tutti modificabili, più combinazioni per
 azione): attiva/disattiva il mouse (Ctrl+Alt+Spazio, Pausa), riancora (Ctrl+Alt+A),
-registra l'adesivo (Ctrl+Alt+S), filtro sì/no (Ctrl+Alt+F), ricentra (nessun tasto
-predefinito).
+registra l'adesivo (Ctrl+Alt+S), filtro sì/no (Ctrl+Alt+F), ricentra, clic sinistro e
+clic destro (questi tre senza tasto predefinito). I tasti dei clic, tenuti premuti,
+tengono premuto il pulsante e quindi trascinano; scegli un tasto che non usi, perché
+arriva anche al programma in primo piano.
 
 **Opzioni.**
 - Filtro anti-tremolio: quattro preset (Reattivo, Equilibrato, Stabile, Molto stabile)
@@ -142,6 +144,14 @@ predefinito).
   (circa 240 Hz), oppure su misura; il PC la manda al telefono ogni secondo (pacchetto
   `SetRate`) e il telefono la applica e la ricorda. Più frequenza = più batteria.
 - Sei temi grafici e lingua italiana o inglese.
+- Impara dalle correzioni col mouse (spenta di base): quando ritocchi il cursore col
+  mouse vero e poi clicchi, la distanza tra il clic e il punto della testa è l'errore
+  in quel momento, e ogni clic ne corregge una parte (20% di base). Clic più lontani
+  di 5° non contano. La posizione del cursore si chiede a KWin con uno script
+  (`workspace.cursorPos`, Plasma 6) che risponde via D-Bus.
+- Clic con un cenno della testa (spento di base): abbassa la testa di qualche grado
+  e torna su in fretta; il cursore resta fermo durante il cenno e parte un clic
+  sinistro. Le girate di lato e gli sguardi lunghi verso il basso non cliccano.
 
 **App del telefono.** Una schermata sola:
 - stato del collegamento (Hz, ritardo di rete, mouse attivo) e un grande bottone

@@ -13,6 +13,7 @@
 
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -23,6 +24,8 @@ use evdev::{
 };
 use hotgirl_core::calib::{self, pose_rotation, Calibration};
 use hotgirl_core::filter::{OneEuro2, OneEuroParams};
+use hotgirl_core::flick::{FlickDetector, FlickOutput, FlickParams};
+use hotgirl_core::learn::{self, LearnParams};
 use hotgirl_core::Pose;
 use nalgebra::{Rotation3, Vector3};
 
@@ -38,6 +41,9 @@ const HYSTERESIS_PX: f64 = 40.0;
 /// Re-anchoring from the hotkey: wait, then average the pose.
 const ANCHOR_SETTLE: Duration = Duration::from_millis(400);
 const ANCHOR_AVERAGE: Duration = Duration::from_millis(600);
+/// A click counts as the end of a correction with the real mouse only this
+/// soon after the mouse started moving.
+const LEARN_WINDOW: Duration = Duration::from_secs(6);
 
 /// A monitor in desktop logical coordinates.
 #[derive(Debug, Clone, PartialEq)]
@@ -95,6 +101,9 @@ pub struct PointerState {
     pub last_point: Option<[f64; 2]>,
     /// Cursor spread in px over the last half second: (raw, filtered).
     pub jitter: Option<(f64, f64)>,
+    /// Corrections learned from the real mouse since the start, and the
+    /// error of the last one in degrees.
+    pub learned: (u32, f64),
 }
 
 impl Default for PointerState {
@@ -109,6 +118,7 @@ impl Default for PointerState {
             current: None,
             last_point: None,
             jitter: None,
+            learned: (0, 0.0),
         }
     }
 }
@@ -127,6 +137,30 @@ impl PointerState {
         self.cals.retain(|c| c.monitor.name != cal.monitor.name);
         self.cals.push(cal);
         self.current = None;
+    }
+
+    /// Learns from a click at `cursor` (desktop coordinates) made while the
+    /// measured head rotation was `measured`: moves the correction by `rate`
+    /// of the error. Returns the error in degrees, or `None` when the click
+    /// is not on a calibrated monitor or too far to be a correction.
+    pub fn learn(&mut self, measured: &Rotation3<f64>, cursor: [f64; 2], rate: f64) -> Option<f64> {
+        let cal = self.cals.iter().find(|c| {
+            let m = &c.monitor;
+            cursor[0] >= m.x && cursor[0] < m.x + m.w && cursor[1] >= m.y && cursor[1] < m.y + m.h
+        })?;
+        let local = [cursor[0] - cal.monitor.x, cursor[1] - cal.monitor.y];
+        let params = LearnParams {
+            rate,
+            ..LearnParams::default()
+        };
+        let lesson = learn::lesson(
+            &cal.calibration,
+            &(self.correction * measured),
+            local,
+            &params,
+        )?;
+        self.correction = lesson.step * self.correction;
+        Some(lesson.error_deg)
     }
 
     pub fn corrected(&self, pose: &Pose) -> Rotation3<f64> {
@@ -155,6 +189,11 @@ pub struct PointerFlags {
     pub enabled: AtomicBool,
     /// Incremented on each movement of a real mouse.
     pub mouse_motion: AtomicU64,
+    /// Incremented on each click, real or from a click key.
+    pub clicks: AtomicU64,
+    /// Click keys held down: left and right button.
+    pub left_held: AtomicBool,
+    pub right_held: AtomicBool,
     /// Set by the re-anchor hotkey, cleared by the pointer thread.
     pub reanchor_request: AtomicBool,
     /// Set by the "record sticker" hotkey, cleared by the pointer thread.
@@ -369,6 +408,8 @@ fn input_loop(mut dev: Device, state: Arc<AppState>) {
     let flags = &state.pointer_flags;
     // Left and right of each modifier.
     let (mut ctrl, mut alt, mut shift, mut meta) = ([false; 2], [false; 2], [false; 2], [false; 2]);
+    // The click key held on this keyboard, and its action.
+    let mut held: Option<(String, Action)> = None;
     loop {
         let events = match dev.fetch_events() {
             Ok(e) => e,
@@ -392,10 +433,20 @@ fn input_loop(mut dev: Device, state: Arc<AppState>) {
                         KeyCode::KEY_RIGHTMETA => meta[1] = down,
                         _ => {}
                     }
-                    if value != 1 {
-                        continue; // only presses, not repeats or releases
+                    if value == 1 && (code == KeyCode::BTN_LEFT || code == KeyCode::BTN_RIGHT) {
+                        flags.clicks.fetch_add(1, Ordering::Relaxed);
                     }
                     let name = format!("{code:?}");
+                    if value == 0 {
+                        if held.as_ref().is_some_and(|h| h.0 == name) {
+                            let (_, action) = held.take().unwrap();
+                            set_held(flags, action, false);
+                        }
+                        continue;
+                    }
+                    if value != 1 {
+                        continue; // only presses, not repeats
+                    }
                     if hotkeys::is_modifier(&name) || name.starts_with("BTN_") {
                         continue;
                     }
@@ -405,7 +456,11 @@ fn input_loop(mut dev: Device, state: Arc<AppState>) {
                         shift: shift[0] || shift[1],
                         meta: meta[0] || meta[1],
                     };
-                    on_key(&state, mods, &name);
+                    if let Some(action) = on_key(&state, mods, &name) {
+                        if action.is_held() {
+                            held = Some((name, action));
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -413,12 +468,25 @@ fn input_loop(mut dev: Device, state: Arc<AppState>) {
     }
 }
 
-/// A key press anywhere: records a new binding, or runs the bound action.
-fn on_key(state: &AppState, mods: Mods, key: &str) {
+fn set_held(flags: &PointerFlags, action: Action, down: bool) {
+    let flag = match action {
+        Action::LeftClick => &flags.left_held,
+        Action::RightClick => &flags.right_held,
+        _ => return,
+    };
+    flag.store(down, Ordering::Release);
+    if down {
+        flags.clicks.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// A key press anywhere: records a new binding, or runs the bound action
+/// and returns it.
+fn on_key(state: &AppState, mods: Mods, key: &str) -> Option<Action> {
     let capturing = state.hotkey_capture.lock().unwrap().take();
     if let Some(action) = capturing {
         if key == "KEY_ESC" {
-            return; // cancelled
+            return None; // cancelled
         }
         let binding = Binding::new(mods, key);
         let mut cfg = state.config.lock().unwrap();
@@ -430,12 +498,11 @@ fn on_key(state: &AppState, mods: Mods, key: &str) {
         }
         drop(cfg);
         state.pointer_flags.dirty.store(true, Ordering::Release);
-        return;
+        return None;
     }
-    let action = hotkeys::lookup(&state.config.lock().unwrap().hotkeys, mods, key);
-    if let Some(action) = action {
-        run_action(state, action);
-    }
+    let action = hotkeys::lookup(&state.config.lock().unwrap().hotkeys, mods, key)?;
+    run_action(state, action);
+    Some(action)
 }
 
 /// Runs an action, from a hotkey or from a button.
@@ -443,6 +510,7 @@ pub fn run_action(state: &AppState, action: Action) {
     let flags = &state.pointer_flags;
     match action {
         Action::ToggleMouse => toggle(state),
+        Action::LeftClick | Action::RightClick => set_held(flags, action, true),
         Action::Reanchor => flags.reanchor_request.store(true, Ordering::Release),
         Action::SetSticker => flags.sticker_request.store(true, Ordering::Release),
         Action::ToggleFilter => {
@@ -499,11 +567,65 @@ fn pointer_loop(state: Arc<AppState>) {
     let epoch = Instant::now();
     let mut was_enabled = false;
     let mut jitter = JitterMeter::default();
+    // Buttons as last sent: left, right.
+    let mut buttons = [false; 2];
+    let mut last_clicks = flags.clicks.load(Ordering::Relaxed);
+    // When the current pause for the real mouse started.
+    let mut pause_start: Option<Instant> = None;
+    let (learn_tx, learn_results) = start_learner();
+    let mut nod = FlickDetector::new(FlickParams::default());
 
     loop {
         thread::sleep(Duration::from_millis(2));
 
         crate::persist::save_if_dirty(&state);
+
+        // Click keys.
+        if let Some((dev, _)) = device.as_mut() {
+            for (i, (flag, code)) in [
+                (&flags.left_held, KeyCode::BTN_LEFT),
+                (&flags.right_held, KeyCode::BTN_RIGHT),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let down = flag.load(Ordering::Acquire);
+                if down != buttons[i] && dev.emit(&[button(code, down)]).is_ok() {
+                    buttons[i] = down;
+                }
+            }
+        }
+
+        // A click while paused for the real mouse ends a correction: learn
+        // from it.
+        let clicks = flags.clicks.load(Ordering::Relaxed);
+        if clicks != last_clicks {
+            last_clicks = clicks;
+            let learning = state.config.lock().unwrap().learn_from_mouse;
+            if learning && pause_start.is_some_and(|t| t.elapsed() <= LEARN_WINDOW) {
+                let measured = pose_rotation(&state.pose.lock().unwrap());
+                let _ = learn_tx.send(measured);
+            }
+        }
+        while let Ok((measured, cursor)) = learn_results.try_recv() {
+            let rate = state.config.lock().unwrap().learn_rate_pct / 100.0;
+            let mut ps = state.pointer.lock().unwrap();
+            match cursor {
+                Ok(c) => {
+                    if let Some(deg) = ps.learn(&measured, c, rate) {
+                        ps.learned.0 += 1;
+                        ps.learned.1 = deg;
+                        flags.dirty.store(true, Ordering::Release);
+                    }
+                }
+                Err(e) => {
+                    ps.last_message = crate::trf!(
+                        "Impossibile leggere la posizione del cursore: {e}",
+                        "Cannot read the cursor position: {e}"
+                    )
+                }
+            }
+        }
 
         // Sticker hotkeys, whether the mouse is on or not.
         for (flag, purpose) in [
@@ -592,6 +714,8 @@ fn pointer_loop(state: Arc<AppState>) {
             jitter = JitterMeter::default();
             state.pointer.lock().unwrap().jitter = None;
             paused_ray = None;
+            pause_start = None;
+            nod.reset();
         }
         if !enabled {
             state.pointer.lock().unwrap().status = tr("spento", "off").into();
@@ -631,19 +755,23 @@ fn pointer_loop(state: Arc<AppState>) {
 
         // The real mouse takes over until the head turns by RESUME_DEG.
         let motion = flags.mouse_motion.load(Ordering::Relaxed);
-        let (pause_on_mouse, resume_deg, filter_on, params) = {
+        let (pause_on_mouse, resume_deg, filter_on, params, nod_on, nod_sens) = {
             let cfg = state.config.lock().unwrap();
             (
                 cfg.pause_on_mouse,
                 cfg.resume_deg,
                 cfg.filter_enabled,
                 cfg.filter_params(),
+                cfg.nod_click,
+                cfg.nod_sensitivity,
             )
         };
         if motion != last_motion {
             last_motion = motion;
             if pause_on_mouse {
                 paused_ray = Some(ray);
+                pause_start.get_or_insert_with(Instant::now);
+                nod.reset();
             }
         }
         if let Some(r0) = paused_ray {
@@ -656,6 +784,7 @@ fn pointer_loop(state: Arc<AppState>) {
                 continue;
             }
             paused_ray = None;
+            pause_start = None;
             filter.reset();
         }
 
@@ -670,10 +799,25 @@ fn pointer_loop(state: Arc<AppState>) {
         ps.current = Some(idx);
         filter.params = params;
         let now = epoch.elapsed().as_secs_f64();
-        let filtered = filter.filter(now, point);
-        let p = if filter_on { filtered } else { point };
-        jitter.push(now, point, filtered);
-        ps.jitter = jitter.value();
+        // A quick nod: hold the cursor, and click if the head comes back.
+        let nod_out = if nod_on {
+            nod.params = FlickParams::with_sensitivity(nod_sens);
+            let az = (-ray.x).atan2(-ray.z).to_degrees();
+            let el = (ray.y / ray.norm()).clamp(-1.0, 1.0).asin().to_degrees();
+            nod.update(now, az, el, ps.last_point.unwrap_or(point))
+        } else {
+            FlickOutput::Follow
+        };
+        let (p, nod_click) = match nod_out {
+            FlickOutput::Follow => {
+                let filtered = filter.filter(now, point);
+                jitter.push(now, point, filtered);
+                ps.jitter = jitter.value();
+                (if filter_on { filtered } else { point }, false)
+            }
+            FlickOutput::Hold(h) => (h, false),
+            FlickOutput::Click(h) => (h, true),
+        };
 
         // (Re)create the device when the desktop changes.
         let Some(bbox) = desktop_box(&ps.monitors) else {
@@ -701,10 +845,17 @@ fn pointer_loop(state: Arc<AppState>) {
         let (dev, b) = device.as_mut().unwrap();
         let x = (p[0] - b.0).round().clamp(0.0, b.2 - 1.0) as i32;
         let y = (p[1] - b.1).round().clamp(0.0, b.3 - 1.0) as i32;
-        let res = dev.emit(&[
+        let mut res = dev.emit(&[
             InputEvent::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_X.0, x),
             InputEvent::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_Y.0, y),
         ]);
+        if nod_click && !buttons[0] {
+            res = res
+                .and_then(|_| dev.emit(&[button(KeyCode::BTN_LEFT, true)]))
+                .and_then(|_| dev.emit(&[button(KeyCode::BTN_LEFT, false)]));
+            flags.clicks.fetch_add(1, Ordering::Relaxed);
+            last_clicks = flags.clicks.load(Ordering::Relaxed);
+        }
         let mut ps = state.pointer.lock().unwrap();
         ps.last_point = Some(p);
         ps.status = match res {
@@ -712,6 +863,40 @@ fn pointer_loop(state: Arc<AppState>) {
             Err(e) => crate::trf!("errore uinput: {e}", "uinput error: {e}"),
         };
     }
+}
+
+fn button(code: KeyCode, down: bool) -> InputEvent {
+    InputEvent::new(EventType::KEY.0, code.0, down as i32)
+}
+
+/// Head rotation measured at a click, and where the cursor turned out to be.
+type LearnResult = (Rotation3<f64>, Result<[f64; 2], String>);
+
+/// A thread that asks KWin where the cursor is for each click to learn
+/// from, so the pointer loop never waits for it.
+fn start_learner() -> (mpsc::Sender<Rotation3<f64>>, mpsc::Receiver<LearnResult>) {
+    let (tx, rx) = mpsc::channel::<Rotation3<f64>>();
+    let (res_tx, res_rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut query: Option<crate::cursor::CursorQuery> = None;
+        for measured in rx {
+            if query.is_none() {
+                match crate::cursor::CursorQuery::new() {
+                    Ok(q) => query = Some(q),
+                    Err(e) => {
+                        let _ = res_tx.send((measured, Err(e)));
+                        continue;
+                    }
+                }
+            }
+            let r = query.as_mut().unwrap().query(Duration::from_millis(500));
+            if r.is_err() {
+                query = None; // start again next time
+            }
+            let _ = res_tx.send((measured, r));
+        }
+    });
+    (tx, res_rx)
 }
 
 /// (time s, raw point, filtered point).

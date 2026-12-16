@@ -5,6 +5,10 @@ implementate. Sono qui per riprenderle più avanti.
 
 ## Uso come mouse
 
+Il 16/12 Mattia ha scartato il clic dal telefono (scomodo): i clic si fanno con un
+tasto della tastiera o con un cenno della testa, già nell'app PC. Le prime due idee
+qui sotto restano solo per memoria.
+
 - **Tasti del volume come clic.** Volume su = clic sinistro, volume giù = clic
   destro, tenuto premuto = trascina. Funzionerebbe anche a schermo spento:
   punti con la testa e clicchi col telefono in mano o in tasca.
@@ -16,7 +20,8 @@ implementate. Sono qui per riprenderle più avanti.
 
 - **Predizione del movimento.** Il telefono stima dove sarà la testa tra
   qualche millisecondo, per ridurre il ritardo percepito.
-- **Correzione automatica della deriva.** Rileva quando la testa è ferma,
+- **Correzione automatica della deriva.** (In parte fatta sul PC: l'opzione
+  «Impara dalle correzioni col mouse».) Rileva quando la testa è ferma,
   misura la deriva e la corregge, così servono meno riancoraggi.
 
 ## Montaggio e avvio

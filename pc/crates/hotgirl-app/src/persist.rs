@@ -46,6 +46,14 @@ pub struct Config {
     pub opentrack_addr: String,
     /// Turn the mouse on at start when calibrations were restored.
     pub mouse_on_at_start: bool,
+    /// Learn the drift from clicks made after correcting with the real mouse.
+    pub learn_from_mouse: bool,
+    /// Percentage of the error corrected by each such click.
+    pub learn_rate_pct: f64,
+    /// Click with a quick nod of the head.
+    pub nod_click: bool,
+    /// 0 (only big, fast nods) … 100 (small, slower nods).
+    pub nod_sensitivity: f64,
 }
 
 impl Default for Config {
@@ -66,6 +74,10 @@ impl Default for Config {
             dense_grid: false,
             opentrack_addr: "127.0.0.1:4242".into(),
             mouse_on_at_start: false,
+            learn_from_mouse: false,
+            learn_rate_pct: 20.0,
+            nod_click: false,
+            nod_sensitivity: 50.0,
         }
     }
 }
