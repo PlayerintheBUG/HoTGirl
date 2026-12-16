@@ -992,15 +992,15 @@ impl App {
                 ui.checkbox(
                     &mut cfg.nod_click,
                     tr(
-                        "Clic con un piccolo cenno della testa in giù",
-                        "Click with a small nod down",
+                        "Clic con un piccolo cenno della testa",
+                        "Click with a small nod",
                     ),
                 );
                 hint(
                     ui,
                     tr(
-                        "Abbassa la testa di qualche grado e torna su in fretta: il cursore resta fermo e parte il clic sinistro.",
-                        "Dip your head a few degrees and come back quickly: the cursor stays still and a left click is sent.",
+                        "Muovi la testa di qualche grado in giù (o in su) e torna in fretta: il cursore resta fermo e parte il clic sinistro. Ogni cenno viene scritto nel terminale e nella barra dei messaggi, per regolare la sensibilità.",
+                        "Move your head a few degrees down (or up) and back quickly: the cursor stays still and a left click is sent. Each nod is logged in the terminal and the message bar, to tune the sensitivity.",
                     ),
                 );
                 ui.add_enabled_ui(cfg.nod_click, |ui| {

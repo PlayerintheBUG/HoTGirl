@@ -149,8 +149,8 @@ arriva anche al programma in primo piano.
   in quel momento, e ogni clic ne corregge una parte (20% di base). Clic più lontani
   di 5° non contano. La posizione del cursore si chiede a KWin con uno script
   (`workspace.cursorPos`, Plasma 6) che risponde via D-Bus.
-- Clic con un cenno della testa (spento di base): abbassa la testa di qualche grado
-  e torna su in fretta; il cursore resta fermo durante il cenno e parte un clic
+- Clic con un cenno della testa (spento di base): muovi la testa di qualche grado in
+  giù (o in su) e torna in fretta; il cursore resta fermo durante il cenno e parte un clic
   sinistro. Le girate di lato e gli sguardi lunghi verso il basso non cliccano.
 
 **App del telefono.** Una schermata sola:

@@ -1,6 +1,8 @@
 //! Clicking with a quick nod: the head dips a few degrees and comes back.
 //!
-//! As soon as a fast downward movement starts, the cursor is held where it
+//! Up or down both count: the sign of "up" depends on how the phone is
+//! mounted, while the calibration hides it from the rest of the program.
+//! As soon as a fast vertical movement starts, the cursor is held where it
 //! was just before. If the head comes back up within a short time, it was a
 //! nod: click at the held point. Anything else (a sideways turn, a slow or a
 //! deep movement, one that does not come back) lets the cursor follow again
@@ -17,8 +19,10 @@ pub struct FlickParams {
     pub min_depth_deg: f64,
     /// …and no more than this (looking down at the keyboard is not a nod).
     pub max_depth_deg: f64,
-    /// Back within this many degrees of the start counts as "came back".
+    /// Back within this many degrees of the start, or within
+    /// [`Self::return_frac`] of the depth, counts as "came back".
     pub return_deg: f64,
+    pub return_frac: f64,
     /// Sideways movement allowed during a nod, degrees.
     pub side_deg: f64,
     /// Longest nod, seconds.
@@ -28,12 +32,13 @@ pub struct FlickParams {
 impl Default for FlickParams {
     fn default() -> Self {
         Self {
-            start_speed_dps: 60.0,
-            min_depth_deg: 2.5,
-            max_depth_deg: 12.0,
-            return_deg: 1.2,
-            side_deg: 3.0,
-            max_duration_s: 0.45,
+            start_speed_dps: 30.0,
+            min_depth_deg: 2.0,
+            max_depth_deg: 15.0,
+            return_deg: 1.5,
+            return_frac: 0.4,
+            side_deg: 4.0,
+            max_duration_s: 0.8,
         }
     }
 }
@@ -44,8 +49,8 @@ impl FlickParams {
     pub fn with_sensitivity(sensitivity: f64) -> Self {
         let s = (sensitivity / 100.0).clamp(0.0, 1.0);
         Self {
-            start_speed_dps: 100.0 - 60.0 * s,
-            min_depth_deg: 4.0 - 2.5 * s,
+            start_speed_dps: 50.0 - 35.0 * s,
+            min_depth_deg: 3.5 - 2.5 * s,
             ..Self::default()
         }
     }
@@ -75,6 +80,8 @@ enum State {
     Idle,
     Nod {
         start: Sample,
+        /// −1 for a nod down, +1 up.
+        dir: f64,
         depth: f64,
     },
     /// After a click: keep the point a moment while the head settles.
@@ -92,6 +99,8 @@ pub struct FlickDetector {
     pub params: FlickParams,
     history: VecDeque<Sample>,
     state: State,
+    /// What just happened, for the log: set on each change of state.
+    pub event: Option<String>,
 }
 
 impl FlickDetector {
@@ -106,6 +115,7 @@ impl FlickDetector {
             params,
             history: VecDeque::new(),
             state: State::Idle,
+            event: None,
         }
     }
 
@@ -131,40 +141,71 @@ impl FlickDetector {
 
         match self.state {
             State::Idle => {
-                let down = v_el < -p.start_speed_dps && v_az.abs() < 0.6 * v_el.abs();
-                if !down {
+                let vertical = v_el.abs() > p.start_speed_dps && v_az.abs() < 0.6 * v_el.abs();
+                if !vertical {
                     return FlickOutput::Follow;
                 }
-                // The start is the highest point of the last moments: where
-                // the head was before it dipped.
+                let dir = v_el.signum();
+                // The start is the extreme of the last moments opposite to
+                // the movement: where the head was before it dipped.
                 let start = self
                     .history
                     .iter()
                     .filter(|h| t - h.t <= Self::LOOKBACK_S)
                     .copied()
-                    .max_by(|a, b| a.el.total_cmp(&b.el))
+                    .min_by(|a, b| (a.el * dir).total_cmp(&(b.el * dir)))
                     .unwrap_or(s);
                 self.state = State::Nod {
                     start,
-                    depth: start.el - el,
+                    dir,
+                    depth: (el - start.el) * dir,
                 };
+                self.event = Some(format!(
+                    "cenno: inizio ({:.0}°/s {})",
+                    v_el.abs(),
+                    if dir < 0.0 { "giù" } else { "su" }
+                ));
                 FlickOutput::Hold(start.point)
             }
-            State::Nod { start, depth } => {
-                let depth = depth.max(start.el - el);
+            State::Nod { start, dir, depth } => {
+                let now = (el - start.el) * dir;
+                let depth = depth.max(now);
                 let side = (az - start.az).abs();
-                if side > p.side_deg || depth > p.max_depth_deg || t - start.t > p.max_duration_s {
+                let why = if side > p.side_deg {
+                    Some(format!("annullato, di lato {side:.1}°"))
+                } else if depth > p.max_depth_deg {
+                    Some(format!("annullato, troppo ampio {depth:.1}°"))
+                } else if t - start.t > p.max_duration_s {
+                    Some(format!(
+                        "annullato, non tornato in {:.2} s (ampiezza {depth:.1}°, ora {now:.1}°)",
+                        t - start.t
+                    ))
+                } else {
+                    None
+                };
+                if let Some(why) = why {
+                    self.event = Some(format!("cenno: {why}"));
                     self.state = State::Moving;
                     return FlickOutput::Follow;
                 }
-                if depth >= p.min_depth_deg && start.el - el <= p.return_deg {
+                let back = now <= p.return_deg.max(p.return_frac * depth);
+                if back && depth >= p.min_depth_deg {
+                    self.event = Some(format!(
+                        "cenno: CLIC (ampiezza {depth:.1}°, {:.2} s)",
+                        t - start.t
+                    ));
                     self.state = State::AfterClick {
                         until: t + Self::SETTLE_S,
                         point: start.point,
                     };
                     return FlickOutput::Click(start.point);
                 }
-                self.state = State::Nod { start, depth };
+                if back && now < 0.5 * p.min_depth_deg && t - start.t > 0.15 {
+                    self.event = Some(format!("cenno: annullato, troppo piccolo {depth:.1}°"));
+                    self.state = State::Idle;
+                    return FlickOutput::Follow;
+                }
+                self.state = State::Nod { start, dir, depth };
                 FlickOutput::Hold(start.point)
             }
             State::AfterClick { until, point } => {
@@ -256,6 +297,21 @@ mod tests {
             (c[0][0] - 10.0).abs() < 1e-9 && c[0][1].abs() < 0.5,
             "{c:?}"
         );
+    }
+
+    #[test]
+    fn a_natural_nod_clicks_up_or_down() {
+        // 4° in 0.35 s, ending a bit short of the start.
+        let down = run(1.5, |t| {
+            let (az, el) = nod(4.0, 0.35)(t);
+            (az, if t > 0.475 { el - 0.8 } else { el })
+        });
+        assert_eq!(clicks(&down).len(), 1, "{down:?}");
+        let up = run(1.5, |t| {
+            let (az, el) = nod(4.0, 0.35)(t);
+            (az, -el)
+        });
+        assert_eq!(clicks(&up).len(), 1);
     }
 
     #[test]

@@ -804,7 +804,12 @@ fn pointer_loop(state: Arc<AppState>) {
             nod.params = FlickParams::with_sensitivity(nod_sens);
             let az = (-ray.x).atan2(-ray.z).to_degrees();
             let el = (ray.y / ray.norm()).clamp(-1.0, 1.0).asin().to_degrees();
-            nod.update(now, az, el, ps.last_point.unwrap_or(point))
+            let out = nod.update(now, az, el, ps.last_point.unwrap_or(point));
+            if let Some(e) = nod.event.take() {
+                eprintln!("{e}");
+                ps.last_message = e;
+            }
+            out
         } else {
             FlickOutput::Follow
         };
