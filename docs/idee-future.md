@@ -5,7 +5,7 @@ implementate. Sono qui per riprenderle più avanti.
 
 ## Uso come mouse
 
-Il 16/12 Mattia ha scartato il clic dal telefono (scomodo): i clic si fanno con un
+Il 16/12 il clic dal telefono è stato scartato (scomodo): i clic si fanno con un
 tasto della tastiera o con un cenno della testa, già nell'app PC. Le prime due idee
 qui sotto restano solo per memoria.
 
