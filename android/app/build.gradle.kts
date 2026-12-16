@@ -11,13 +11,30 @@ android {
         applicationId = "app.hotgirl"
         minSdk = 34
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.2.0-beta.1"
+    }
+
+    // Release signing from the environment (used by the Release workflow);
+    // without HOTGIRL_KEYSTORE the release APK stays unsigned.
+    val keystore = System.getenv("HOTGIRL_KEYSTORE")
+    signingConfigs {
+        if (keystore != null) {
+            create("release") {
+                storeFile = file(keystore)
+                storePassword = System.getenv("HOTGIRL_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("HOTGIRL_KEY_ALIAS")
+                keyPassword = System.getenv("HOTGIRL_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (keystore != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

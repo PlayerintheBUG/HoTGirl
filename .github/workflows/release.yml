@@ -1,0 +1,101 @@
+name: Release
+
+# Publish a release on GitHub (with a new tag like v0.2.0, or v0.2.0-beta.1
+# marked as pre-release) and this builds the PC app and the APK and attaches
+# them to it.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to (re)build, e.g. v0.2.0-beta.1'
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.event.release.tag_name }}
+
+jobs:
+  pc:
+    # The oldest supported Ubuntu, so the binary runs on older glibc too.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: pc
+      - name: Build
+        working-directory: pc
+        run: cargo build --release -p hotgirl-app
+      - name: Package
+        run: |
+          d=hotgirl-linux-x86_64
+          mkdir "$d"
+          cp pc/target/release/hotgirl-app "$d/"
+          strip "$d/hotgirl-app"
+          cp README.md LICENSE "$d/"
+          tar czf "$d-$TAG.tar.gz" "$d"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pc
+          path: hotgirl-linux-x86_64-*.tar.gz
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build
+        working-directory: android
+        env:
+          # Optional: with these four secrets the APK is signed with your own
+          # key, so each release installs over the previous one. Without them
+          # it is signed with the runner's throwaway debug key.
+          HOTGIRL_KEYSTORE_BASE64: ${{ secrets.HOTGIRL_KEYSTORE_BASE64 }}
+          HOTGIRL_KEYSTORE_PASSWORD: ${{ secrets.HOTGIRL_KEYSTORE_PASSWORD }}
+          HOTGIRL_KEY_ALIAS: ${{ secrets.HOTGIRL_KEY_ALIAS }}
+          HOTGIRL_KEY_PASSWORD: ${{ secrets.HOTGIRL_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          if [ -n "$HOTGIRL_KEYSTORE_BASE64" ]; then
+            echo "$HOTGIRL_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/hotgirl.jks"
+            export HOTGIRL_KEYSTORE="$RUNNER_TEMP/hotgirl.jks"
+            ./gradlew --no-daemon assembleRelease
+            cp app/build/outputs/apk/release/app-release.apk "../hotgirl-android-$TAG.apk"
+          else
+            ./gradlew --no-daemon assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk "../hotgirl-android-$TAG.apk"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: hotgirl-android-*.apk
+
+  release:
+    needs: [pc, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Checksums
+        run: sha256sum hotgirl-* > SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          files: |
+            hotgirl-linux-x86_64-*.tar.gz
+            hotgirl-android-*.apk
+            SHA256SUMS.txt

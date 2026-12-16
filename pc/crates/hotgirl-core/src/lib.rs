@@ -9,6 +9,8 @@ use hotgirl_protocol::{Pong, Sample};
 
 pub mod calib;
 pub mod filter;
+pub mod flick;
+pub mod learn;
 
 /// Estimates the phone-clock offset from ping/pong exchanges.
 ///

@@ -131,8 +131,10 @@ Ricentra, il cambio di montaggio e «Dimentica telefono» cancellano le calibraz
 
 **Tasti rapidi** (pagina «Tasti rapidi», tutti modificabili, più combinazioni per
 azione): attiva/disattiva il mouse (Ctrl+Alt+Spazio, Pausa), riancora (Ctrl+Alt+A),
-registra l'adesivo (Ctrl+Alt+S), filtro sì/no (Ctrl+Alt+F), ricentra (nessun tasto
-predefinito).
+registra l'adesivo (Ctrl+Alt+S), filtro sì/no (Ctrl+Alt+F), ricentra, clic sinistro,
+clic destro e clic col cenno sì/no (questi quattro senza tasto predefinito). I tasti dei clic, tenuti premuti,
+tengono premuto il pulsante e quindi trascinano; scegli un tasto che non usi, perché
+arriva anche al programma in primo piano.
 
 **Opzioni.**
 - Filtro anti-tremolio: quattro preset (Reattivo, Equilibrato, Stabile, Molto stabile)
@@ -142,6 +144,18 @@ predefinito).
   (circa 240 Hz), oppure su misura; il PC la manda al telefono ogni secondo (pacchetto
   `SetRate`) e il telefono la applica e la ricorda. Più frequenza = più batteria.
 - Sei temi grafici e lingua italiana o inglese.
+- Impara dalle correzioni col mouse (spenta di base): quando ritocchi il cursore col
+  mouse vero e poi clicchi, la distanza tra il clic e il punto della testa è l'errore
+  in quel momento, e ogni clic ne corregge una parte (20% di base). Clic più lontani
+  di 5° non contano. La posizione del cursore si chiede a KWin con uno script
+  (`workspace.cursorPos`, Plasma 6) che risponde via D-Bus.
+- Clic con un cenno della testa (spento di base, attivabile anche con un tasto
+  rapido): muovi la testa di qualche grado in una direzione e torna in fretta. Il
+  cursore continua a seguire la testa; se il cenno è valido torna al punto di
+  partenza e clicca lì. Per ogni direzione (giù, su, sinistra, destra) scegli clic
+  sinistro, destro, doppio o niente (di base: giù = sinistro, su = destro). Velocità
+  minima, ampiezza minima e massima, tempo massimo, ritorno e tolleranza di traverso
+  sono regolabili; ogni cenno è scritto nel terminale col motivo per cui ha cliccato o no.
 
 **App del telefono.** Una schermata sola:
 - stato del collegamento (Hz, ritardo di rete, mouse attivo) e un grande bottone
@@ -168,3 +182,17 @@ Al riavvio dell'app PC tutto torna valido finché l'app del telefono resta acces
 il telefono è stato riavviato, basta un riancoraggio sull'adesivo.
 
 diventano errore (circa 1 cm sullo schermo per 1 cm di spostamento).
+
+## Release
+
+Le release le compila GitHub (`.github/workflows/release.yml`): nella pagina
+Releases scegli «Draft a new release», crea un tag nuovo (per esempio
+`v0.2.0-beta.2`, spuntando «Set as a pre-release» per le beta) e pubblica. In pochi
+minuti alla release si aggiungono l'app PC per Linux x86_64 (`.tar.gz`), l'APK e
+le impronte SHA256. Si può anche ricompilare una release esistente da Actions →
+Release → «Run workflow», indicando il tag.
+Senza chiave di firma l'APK è firmato con una chiave debug usa e getta, quindi per
+aggiornarlo bisogna disinstallare la versione precedente; con i quattro secret
+`HOTGIRL_KEYSTORE_BASE64`, `HOTGIRL_KEYSTORE_PASSWORD`, `HOTGIRL_KEY_ALIAS` e
+`HOTGIRL_KEY_PASSWORD` viene firmato con la tua chiave e si aggiorna sopra la
+precedente.

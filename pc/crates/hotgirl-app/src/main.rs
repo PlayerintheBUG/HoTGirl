@@ -6,6 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod calibration;
+mod cursor;
 mod hotkeys;
 mod i18n;
 mod persist;

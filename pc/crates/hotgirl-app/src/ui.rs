@@ -15,10 +15,11 @@ use hotgirl_core::ForwardAxis;
 use crate::calibration::CalibrationUi;
 use crate::hotkeys::{self, Action};
 use crate::i18n::{tr, LANGUAGES};
-use crate::persist::{self, Config};
+use crate::persist::{self, Config, NodAction};
 use crate::pointer::run_action;
 use crate::theme::{self, Theme};
 use crate::{trf, AppState};
+use hotgirl_core::flick::FlickDir;
 
 fn th() -> &'static Theme {
     theme::t()
@@ -949,6 +950,115 @@ impl App {
                     tr(
                         "Attiva il mouse all'avvio se le calibrazioni sono ripristinate",
                         "Turn the mouse on at startup when calibrations are restored",
+                    ),
+                );
+            },
+        );
+        ui.add_space(10.0);
+        card(
+            ui,
+            tr(
+                "Correzione automatica e clic",
+                "Automatic correction and clicks",
+            ),
+            |ui| {
+                ui.checkbox(
+                    &mut cfg.learn_from_mouse,
+                    tr(
+                        "Impara dalle correzioni col mouse vero",
+                        "Learn from corrections with the real mouse",
+                    ),
+                );
+                hint(
+                    ui,
+                    tr(
+                        "Quando ritocchi il cursore col mouse e poi clicchi, la distanza da dove puntava la testa è l'errore: ogni clic ne corregge una parte. Serve \"Pausa quando usi il mouse vero\" e KDE Plasma 6.",
+                        "When you nudge the cursor with the mouse and then click, the distance from where your head pointed is the error: each click fixes part of it. Needs \"Pause while you use the real mouse\" and KDE Plasma 6.",
+                    ),
+                );
+                ui.add_enabled_ui(cfg.learn_from_mouse, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(tr("Correzione per clic", "Correction per click"));
+                        ui.add(egui::Slider::new(&mut cfg.learn_rate_pct, 5.0..=60.0).suffix(" %"));
+                    });
+                    let (n, last) = self.state.pointer.lock().unwrap().learned;
+                    if n > 0 {
+                        ui.label(trf!(
+                            "Correzioni imparate: {n} · ultima {last:.2}°",
+                            "Corrections learned: {n} · last {last:.2}°"
+                        ));
+                    }
+                });
+                ui.add_space(6.0);
+                ui.checkbox(
+                    &mut cfg.nod_click,
+                    tr("Clic con un cenno della testa", "Click with a head flick"),
+                );
+                hint(
+                    ui,
+                    tr(
+                        "Muovi la testa di qualche grado in una direzione e torna in fretta: il cursore torna dove eri partito e parte il clic. Ogni cenno viene scritto nel terminale e nella barra dei messaggi.",
+                        "Move your head a few degrees in one direction and back quickly: the cursor returns where you started and clicks. Each flick is logged in the terminal and the message bar.",
+                    ),
+                );
+                ui.add_enabled_ui(cfg.nod_click, |ui| {
+                    let nod = &mut cfg.nod;
+                    egui::Grid::new("nod_actions").num_columns(2).show(ui, |ui| {
+                        for (dir, name) in [
+                            (FlickDir::Down, tr("Cenno in giù", "Flick down")),
+                            (FlickDir::Up, tr("Cenno in su", "Flick up")),
+                            (FlickDir::Left, tr("Cenno a sinistra", "Flick left")),
+                            (FlickDir::Right, tr("Cenno a destra", "Flick right")),
+                        ] {
+                            ui.label(name);
+                            let a = &mut nod.actions[dir.index()];
+                            egui::ComboBox::from_id_salt(("nod_action", dir.index()))
+                                .selected_text(a.label())
+                                .show_ui(ui, |ui| {
+                                    for opt in NodAction::ALL {
+                                        ui.selectable_value(a, opt, opt.label());
+                                    }
+                                });
+                            ui.end_row();
+                        }
+                    });
+                    ui.add_space(4.0);
+                    egui::Grid::new("nod_limits").num_columns(2).show(ui, |ui| {
+                        ui.label(tr("Velocità minima", "Minimum speed"));
+                        ui.add(egui::Slider::new(&mut nod.start_speed_dps, 10.0..=120.0).suffix(" °/s"));
+                        ui.end_row();
+                        ui.label(tr("Ampiezza minima", "Minimum size"));
+                        ui.add(egui::Slider::new(&mut nod.min_depth_deg, 0.5..=8.0).suffix("°"));
+                        ui.end_row();
+                        ui.label(tr("Ampiezza massima", "Maximum size"));
+                        ui.add(egui::Slider::new(&mut nod.max_depth_deg, 3.0..=30.0).suffix("°"));
+                        ui.end_row();
+                        ui.label(tr("Tempo massimo", "Maximum time"));
+                        ui.add(egui::Slider::new(&mut nod.max_duration_s, 0.2..=2.0).suffix(" s"));
+                        ui.end_row();
+                        ui.label(tr("Ritorno entro", "Back within"));
+                        ui.add(egui::Slider::new(&mut nod.return_pct, 10.0..=80.0).suffix(tr(" % dell'ampiezza", " % of the size")));
+                        ui.end_row();
+                        ui.label(tr("Tolleranza di traverso", "Sideways tolerance"));
+                        ui.add(egui::Slider::new(&mut nod.side_deg, 1.0..=10.0).suffix("°"));
+                        ui.end_row();
+                    });
+                    if ui.button(tr("Valori predefiniti", "Defaults")).clicked() {
+                        let actions = nod.actions;
+                        *nod = persist::NodSettings::default();
+                        nod.actions = actions;
+                    }
+                    if let Some(k) = binding_text(cfg, Action::ToggleNod) {
+                        hint(ui, &trf!("Tasto rapido per accenderlo e spegnerlo: {k}", "Hotkey to turn it on and off: {k}"));
+                    } else {
+                        hint(ui, tr("Puoi assegnare un tasto rapido per accenderlo e spegnerlo nella pagina dei tasti rapidi.", "You can bind a hotkey to turn it on and off on the hotkeys page."));
+                    }
+                });
+                hint(
+                    ui,
+                    tr(
+                        "Per cliccare con la tastiera, assegna un tasto a \"Clic sinistro\" nella pagina dei tasti rapidi.",
+                        "To click with the keyboard, bind a key to \"Left click\" on the hotkeys page.",
                     ),
                 );
             },
