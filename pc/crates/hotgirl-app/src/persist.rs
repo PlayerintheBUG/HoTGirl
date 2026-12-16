@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::hotkeys::{self, HotkeyEntry};
 use crate::pointer::{Monitor, MonitorCal};
 use crate::AppState;
+use hotgirl_core::flick::{FlickDir, FlickParams};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -50,10 +51,92 @@ pub struct Config {
     pub learn_from_mouse: bool,
     /// Percentage of the error corrected by each such click.
     pub learn_rate_pct: f64,
-    /// Click with a quick nod of the head.
+    /// Click with a quick flick of the head.
     pub nod_click: bool,
-    /// 0 (only big, fast nods) … 100 (small, slower nods).
-    pub nod_sensitivity: f64,
+    pub nod: NodSettings,
+}
+
+/// What a head flick in one direction does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodAction {
+    #[default]
+    Nothing,
+    Left,
+    Right,
+    Double,
+}
+
+impl NodAction {
+    pub const ALL: [NodAction; 4] = [
+        NodAction::Nothing,
+        NodAction::Left,
+        NodAction::Right,
+        NodAction::Double,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            NodAction::Nothing => crate::i18n::tr("niente", "nothing"),
+            NodAction::Left => crate::i18n::tr("clic sinistro", "left click"),
+            NodAction::Right => crate::i18n::tr("clic destro", "right click"),
+            NodAction::Double => crate::i18n::tr("doppio clic", "double click"),
+        }
+    }
+}
+
+/// Limits of a head flick and what each direction does.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NodSettings {
+    pub start_speed_dps: f64,
+    pub min_depth_deg: f64,
+    pub max_depth_deg: f64,
+    pub max_duration_s: f64,
+    /// Back within this percentage of the depth counts as "came back".
+    pub return_pct: f64,
+    pub side_deg: f64,
+    /// Down, up, left, right ([`FlickDir::index`]).
+    pub actions: [NodAction; 4],
+}
+
+impl Default for NodSettings {
+    fn default() -> Self {
+        let p = FlickParams::default();
+        Self {
+            start_speed_dps: p.start_speed_dps,
+            min_depth_deg: p.min_depth_deg,
+            max_depth_deg: p.max_depth_deg,
+            max_duration_s: p.max_duration_s,
+            return_pct: p.return_frac * 100.0,
+            side_deg: p.side_deg,
+            actions: [
+                NodAction::Left,
+                NodAction::Right,
+                NodAction::Nothing,
+                NodAction::Nothing,
+            ],
+        }
+    }
+}
+
+impl NodSettings {
+    pub fn params(&self) -> FlickParams {
+        FlickParams {
+            start_speed_dps: self.start_speed_dps,
+            min_depth_deg: self.min_depth_deg,
+            max_depth_deg: self.max_depth_deg.max(self.min_depth_deg + 0.5),
+            max_duration_s: self.max_duration_s,
+            return_frac: self.return_pct / 100.0,
+            side_deg: self.side_deg,
+            enabled: self.actions.map(|a| a != NodAction::Nothing),
+            ..FlickParams::default()
+        }
+    }
+
+    pub fn action(&self, dir: FlickDir) -> NodAction {
+        self.actions[dir.index()]
+    }
 }
 
 impl Default for Config {
@@ -77,7 +160,7 @@ impl Default for Config {
             learn_from_mouse: false,
             learn_rate_pct: 20.0,
             nod_click: false,
-            nod_sensitivity: 50.0,
+            nod: NodSettings::default(),
         }
     }
 }

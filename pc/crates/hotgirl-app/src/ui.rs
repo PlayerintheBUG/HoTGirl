@@ -15,10 +15,11 @@ use hotgirl_core::ForwardAxis;
 use crate::calibration::CalibrationUi;
 use crate::hotkeys::{self, Action};
 use crate::i18n::{tr, LANGUAGES};
-use crate::persist::{self, Config};
+use crate::persist::{self, Config, NodAction};
 use crate::pointer::run_action;
 use crate::theme::{self, Theme};
 use crate::{trf, AppState};
+use hotgirl_core::flick::FlickDir;
 
 fn th() -> &'static Theme {
     theme::t()
@@ -991,23 +992,67 @@ impl App {
                 ui.add_space(6.0);
                 ui.checkbox(
                     &mut cfg.nod_click,
-                    tr(
-                        "Clic con un piccolo cenno della testa",
-                        "Click with a small nod",
-                    ),
+                    tr("Clic con un cenno della testa", "Click with a head flick"),
                 );
                 hint(
                     ui,
                     tr(
-                        "Muovi la testa di qualche grado in giù (o in su) e torna in fretta: il cursore resta fermo e parte il clic sinistro. Ogni cenno viene scritto nel terminale e nella barra dei messaggi, per regolare la sensibilità.",
-                        "Move your head a few degrees down (or up) and back quickly: the cursor stays still and a left click is sent. Each nod is logged in the terminal and the message bar, to tune the sensitivity.",
+                        "Muovi la testa di qualche grado in una direzione e torna in fretta: il cursore torna dove eri partito e parte il clic. Ogni cenno viene scritto nel terminale e nella barra dei messaggi.",
+                        "Move your head a few degrees in one direction and back quickly: the cursor returns where you started and clicks. Each flick is logged in the terminal and the message bar.",
                     ),
                 );
                 ui.add_enabled_ui(cfg.nod_click, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(tr("Sensibilità", "Sensitivity"));
-                        ui.add(egui::Slider::new(&mut cfg.nod_sensitivity, 0.0..=100.0));
+                    let nod = &mut cfg.nod;
+                    egui::Grid::new("nod_actions").num_columns(2).show(ui, |ui| {
+                        for (dir, name) in [
+                            (FlickDir::Down, tr("Cenno in giù", "Flick down")),
+                            (FlickDir::Up, tr("Cenno in su", "Flick up")),
+                            (FlickDir::Left, tr("Cenno a sinistra", "Flick left")),
+                            (FlickDir::Right, tr("Cenno a destra", "Flick right")),
+                        ] {
+                            ui.label(name);
+                            let a = &mut nod.actions[dir.index()];
+                            egui::ComboBox::from_id_salt(("nod_action", dir.index()))
+                                .selected_text(a.label())
+                                .show_ui(ui, |ui| {
+                                    for opt in NodAction::ALL {
+                                        ui.selectable_value(a, opt, opt.label());
+                                    }
+                                });
+                            ui.end_row();
+                        }
                     });
+                    ui.add_space(4.0);
+                    egui::Grid::new("nod_limits").num_columns(2).show(ui, |ui| {
+                        ui.label(tr("Velocità minima", "Minimum speed"));
+                        ui.add(egui::Slider::new(&mut nod.start_speed_dps, 10.0..=120.0).suffix(" °/s"));
+                        ui.end_row();
+                        ui.label(tr("Ampiezza minima", "Minimum size"));
+                        ui.add(egui::Slider::new(&mut nod.min_depth_deg, 0.5..=8.0).suffix("°"));
+                        ui.end_row();
+                        ui.label(tr("Ampiezza massima", "Maximum size"));
+                        ui.add(egui::Slider::new(&mut nod.max_depth_deg, 3.0..=30.0).suffix("°"));
+                        ui.end_row();
+                        ui.label(tr("Tempo massimo", "Maximum time"));
+                        ui.add(egui::Slider::new(&mut nod.max_duration_s, 0.2..=2.0).suffix(" s"));
+                        ui.end_row();
+                        ui.label(tr("Ritorno entro", "Back within"));
+                        ui.add(egui::Slider::new(&mut nod.return_pct, 10.0..=80.0).suffix(tr(" % dell'ampiezza", " % of the size")));
+                        ui.end_row();
+                        ui.label(tr("Tolleranza di traverso", "Sideways tolerance"));
+                        ui.add(egui::Slider::new(&mut nod.side_deg, 1.0..=10.0).suffix("°"));
+                        ui.end_row();
+                    });
+                    if ui.button(tr("Valori predefiniti", "Defaults")).clicked() {
+                        let actions = nod.actions;
+                        *nod = persist::NodSettings::default();
+                        nod.actions = actions;
+                    }
+                    if let Some(k) = binding_text(cfg, Action::ToggleNod) {
+                        hint(ui, &trf!("Tasto rapido per accenderlo e spegnerlo: {k}", "Hotkey to turn it on and off: {k}"));
+                    } else {
+                        hint(ui, tr("Puoi assegnare un tasto rapido per accenderlo e spegnerlo nella pagina dei tasti rapidi.", "You can bind a hotkey to turn it on and off on the hotkeys page."));
+                    }
                 });
                 hint(
                     ui,

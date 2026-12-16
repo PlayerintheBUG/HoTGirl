@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::persist::NodAction;
 use evdev::{
     uinput::VirtualDevice, AbsInfo, AbsoluteAxisCode, AttributeSet, Device, EventSummary,
     EventType, InputEvent, KeyCode, RelativeAxisCode, UinputAbsSetup,
@@ -511,6 +512,19 @@ pub fn run_action(state: &AppState, action: Action) {
     match action {
         Action::ToggleMouse => toggle(state),
         Action::LeftClick | Action::RightClick => set_held(flags, action, true),
+        Action::ToggleNod => {
+            let mut cfg = state.config.lock().unwrap();
+            cfg.nod_click = !cfg.nod_click;
+            let on = cfg.nod_click;
+            drop(cfg);
+            state.pointer.lock().unwrap().last_message = if on {
+                tr("Clic col cenno attivo", "Flick click on")
+            } else {
+                tr("Clic col cenno spento", "Flick click off")
+            }
+            .into();
+            flags.dirty.store(true, Ordering::Release);
+        }
         Action::Reanchor => flags.reanchor_request.store(true, Ordering::Release),
         Action::SetSticker => flags.sticker_request.store(true, Ordering::Release),
         Action::ToggleFilter => {
@@ -755,7 +769,7 @@ fn pointer_loop(state: Arc<AppState>) {
 
         // The real mouse takes over until the head turns by RESUME_DEG.
         let motion = flags.mouse_motion.load(Ordering::Relaxed);
-        let (pause_on_mouse, resume_deg, filter_on, params, nod_on, nod_sens) = {
+        let (pause_on_mouse, resume_deg, filter_on, params, nod_on, nod_cfg) = {
             let cfg = state.config.lock().unwrap();
             (
                 cfg.pause_on_mouse,
@@ -763,7 +777,7 @@ fn pointer_loop(state: Arc<AppState>) {
                 cfg.filter_enabled,
                 cfg.filter_params(),
                 cfg.nod_click,
-                cfg.nod_sensitivity,
+                cfg.nod.clone(),
             )
         };
         if motion != last_motion {
@@ -799,12 +813,14 @@ fn pointer_loop(state: Arc<AppState>) {
         ps.current = Some(idx);
         filter.params = params;
         let now = epoch.elapsed().as_secs_f64();
-        // A quick nod: hold the cursor, and click if the head comes back.
+        // A quick flick: the cursor keeps following; if the head comes back,
+        // it returns to where the flick started and clicks there.
         let nod_out = if nod_on {
-            nod.params = FlickParams::with_sensitivity(nod_sens);
+            nod.params = nod_cfg.params();
+            let (sx, sy) = screen_signs(&ps.cals[idx].calibration, &rot);
             let az = (-ray.x).atan2(-ray.z).to_degrees();
             let el = (ray.y / ray.norm()).clamp(-1.0, 1.0).asin().to_degrees();
-            let out = nod.update(now, az, el, ps.last_point.unwrap_or(point));
+            let out = nod.update(now, az * sx, el * sy, ps.last_point.unwrap_or(point));
             if let Some(e) = nod.event.take() {
                 eprintln!("{e}");
                 ps.last_message = e;
@@ -813,15 +829,12 @@ fn pointer_loop(state: Arc<AppState>) {
         } else {
             FlickOutput::Follow
         };
+        let filtered = filter.filter(now, point);
+        jitter.push(now, point, filtered);
+        ps.jitter = jitter.value();
         let (p, nod_click) = match nod_out {
-            FlickOutput::Follow => {
-                let filtered = filter.filter(now, point);
-                jitter.push(now, point, filtered);
-                ps.jitter = jitter.value();
-                (if filter_on { filtered } else { point }, false)
-            }
-            FlickOutput::Hold(h) => (h, false),
-            FlickOutput::Click(h) => (h, true),
+            FlickOutput::Follow => (if filter_on { filtered } else { point }, None),
+            FlickOutput::Click { point: h, dir } => (h, Some(nod_cfg.action(dir))),
         };
 
         // (Re)create the device when the desktop changes.
@@ -854,10 +867,18 @@ fn pointer_loop(state: Arc<AppState>) {
             InputEvent::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_X.0, x),
             InputEvent::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_Y.0, y),
         ]);
-        if nod_click && !buttons[0] {
-            res = res
-                .and_then(|_| dev.emit(&[button(KeyCode::BTN_LEFT, true)]))
-                .and_then(|_| dev.emit(&[button(KeyCode::BTN_LEFT, false)]));
+        let presses: &[KeyCode] = match nod_click {
+            Some(NodAction::Left) => &[KeyCode::BTN_LEFT],
+            Some(NodAction::Right) => &[KeyCode::BTN_RIGHT],
+            Some(NodAction::Double) => &[KeyCode::BTN_LEFT, KeyCode::BTN_LEFT],
+            _ => &[],
+        };
+        if !presses.is_empty() && !buttons[0] && !buttons[1] {
+            for &code in presses {
+                res = res
+                    .and_then(|_| dev.emit(&[button(code, true)]))
+                    .and_then(|_| dev.emit(&[button(code, false)]));
+            }
             flags.clicks.fetch_add(1, Ordering::Relaxed);
             last_clicks = flags.clicks.load(Ordering::Relaxed);
         }
@@ -867,6 +888,28 @@ fn pointer_loop(state: Arc<AppState>) {
             Ok(()) => crate::trf!("attivo su {name} ({x}, {y})", "on {name} ({x}, {y})"),
             Err(e) => crate::trf!("errore uinput: {e}", "uinput error: {e}"),
         };
+    }
+}
+
+/// Signs that turn the nose's (azimuth, elevation) into screen-aligned
+/// angles: x growing to the right, y growing downward. They come from the
+/// calibration, so they hold whatever the phone mount.
+fn screen_signs(cal: &Calibration, rot: &Rotation3<f64>) -> (f64, f64) {
+    let d = 0.5f64.to_radians();
+    let p0 = cal.project_rot(rot);
+    let pa = cal.project_rot(&(Rotation3::from_axis_angle(&Vector3::y_axis(), d) * rot));
+    let pe = cal.project_rot(&(Rotation3::from_axis_angle(&Vector3::x_axis(), d) * rot));
+    let sign = |v: f64, fallback: f64| {
+        if v.is_finite() && v != 0.0 {
+            v.signum()
+        } else {
+            fallback
+        }
+    };
+    match (p0, pa, pe) {
+        (Some(p0), Some(pa), Some(pe)) => (sign(pa[0] - p0[0], -1.0), sign(pe[1] - p0[1], -1.0)),
+        // Azimuth grows to the left, elevation upward.
+        _ => (-1.0, -1.0),
     }
 }
 

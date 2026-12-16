@@ -131,8 +131,8 @@ Ricentra, il cambio di montaggio e «Dimentica telefono» cancellano le calibraz
 
 **Tasti rapidi** (pagina «Tasti rapidi», tutti modificabili, più combinazioni per
 azione): attiva/disattiva il mouse (Ctrl+Alt+Spazio, Pausa), riancora (Ctrl+Alt+A),
-registra l'adesivo (Ctrl+Alt+S), filtro sì/no (Ctrl+Alt+F), ricentra, clic sinistro e
-clic destro (questi tre senza tasto predefinito). I tasti dei clic, tenuti premuti,
+registra l'adesivo (Ctrl+Alt+S), filtro sì/no (Ctrl+Alt+F), ricentra, clic sinistro,
+clic destro e clic col cenno sì/no (questi quattro senza tasto predefinito). I tasti dei clic, tenuti premuti,
 tengono premuto il pulsante e quindi trascinano; scegli un tasto che non usi, perché
 arriva anche al programma in primo piano.
 
@@ -149,9 +149,13 @@ arriva anche al programma in primo piano.
   in quel momento, e ogni clic ne corregge una parte (20% di base). Clic più lontani
   di 5° non contano. La posizione del cursore si chiede a KWin con uno script
   (`workspace.cursorPos`, Plasma 6) che risponde via D-Bus.
-- Clic con un cenno della testa (spento di base): muovi la testa di qualche grado in
-  giù (o in su) e torna in fretta; il cursore resta fermo durante il cenno e parte un clic
-  sinistro. Le girate di lato e gli sguardi lunghi verso il basso non cliccano.
+- Clic con un cenno della testa (spento di base, attivabile anche con un tasto
+  rapido): muovi la testa di qualche grado in una direzione e torna in fretta. Il
+  cursore continua a seguire la testa; se il cenno è valido torna al punto di
+  partenza e clicca lì. Per ogni direzione (giù, su, sinistra, destra) scegli clic
+  sinistro, destro, doppio o niente (di base: giù = sinistro, su = destro). Velocità
+  minima, ampiezza minima e massima, tempo massimo, ritorno e tolleranza di traverso
+  sono regolabili; ogni cenno è scritto nel terminale col motivo per cui ha cliccato o no.
 
 **App del telefono.** Una schermata sola:
 - stato del collegamento (Hz, ritardo di rete, mouse attivo) e un grande bottone

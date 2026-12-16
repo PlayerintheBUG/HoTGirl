@@ -18,13 +18,15 @@ pub enum Action {
     /// Held down: the left button is held down (so it can also drag).
     LeftClick,
     RightClick,
+    ToggleNod,
 }
 
 impl Action {
-    pub const ALL: [Action; 7] = [
+    pub const ALL: [Action; 8] = [
         Action::ToggleMouse,
         Action::LeftClick,
         Action::RightClick,
+        Action::ToggleNod,
         Action::Reanchor,
         Action::SetSticker,
         Action::ToggleFilter,
@@ -51,6 +53,10 @@ impl Action {
             ),
             Action::LeftClick => tr("Clic sinistro", "Left click"),
             Action::RightClick => tr("Clic destro", "Right click"),
+            Action::ToggleNod => tr(
+                "Clic col cenno della testa sì / no",
+                "Head flick click on / off",
+            ),
         }
     }
 
@@ -83,6 +89,10 @@ impl Action {
             Action::RightClick => tr(
                 "Come il clic sinistro, col tasto destro.",
                 "Like the left click, with the right button.",
+            ),
+            Action::ToggleNod => tr(
+                "Accende o spegne i clic fatti coi cenni della testa.",
+                "Turns the clicks made with head flicks on or off.",
             ),
         }
     }
@@ -243,6 +253,10 @@ pub fn defaults() -> Vec<HotkeyEntry> {
         },
         HotkeyEntry {
             action: Action::RightClick,
+            bindings: Vec::new(),
+        },
+        HotkeyEntry {
+            action: Action::ToggleNod,
             bindings: Vec::new(),
         },
     ]
