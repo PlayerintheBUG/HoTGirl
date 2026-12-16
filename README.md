@@ -185,15 +185,12 @@ diventano errore (circa 1 cm sullo schermo per 1 cm di spostamento).
 
 ## Release
 
-Le release le compila GitHub (`.github/workflows/release.yml`): basta creare e
-pubblicare un tag, per esempio
-
-```
-git tag v0.2.0-beta.2 && git push origin v0.2.0-beta.2
-```
-
-e nella pagina Releases compaiono l'app PC per Linux x86_64 (`.tar.gz`), l'APK e
-le impronte SHA256. Un tag con un trattino (`-beta.2`) diventa una pre-release.
+Le release le compila GitHub (`.github/workflows/release.yml`): nella pagina
+Releases scegli «Draft a new release», crea un tag nuovo (per esempio
+`v0.2.0-beta.2`, spuntando «Set as a pre-release» per le beta) e pubblica. In pochi
+minuti alla release si aggiungono l'app PC per Linux x86_64 (`.tar.gz`), l'APK e
+le impronte SHA256. Si può anche ricompilare una release esistente da Actions →
+Release → «Run workflow», indicando il tag.
 Senza chiave di firma l'APK è firmato con una chiave debug usa e getta, quindi per
 aggiornarlo bisogna disinstallare la versione precedente; con i quattro secret
 `HOTGIRL_KEYSTORE_BASE64`, `HOTGIRL_KEYSTORE_PASSWORD`, `HOTGIRL_KEY_ALIAS` e
