@@ -182,3 +182,20 @@ Al riavvio dell'app PC tutto torna valido finché l'app del telefono resta acces
 il telefono è stato riavviato, basta un riancoraggio sull'adesivo.
 
 diventano errore (circa 1 cm sullo schermo per 1 cm di spostamento).
+
+## Release
+
+Le release le compila GitHub (`.github/workflows/release.yml`): basta creare e
+pubblicare un tag, per esempio
+
+```
+git tag v0.2.0-beta.2 && git push origin v0.2.0-beta.2
+```
+
+e nella pagina Releases compaiono l'app PC per Linux x86_64 (`.tar.gz`), l'APK e
+le impronte SHA256. Un tag con un trattino (`-beta.2`) diventa una pre-release.
+Senza chiave di firma l'APK è firmato con una chiave debug usa e getta, quindi per
+aggiornarlo bisogna disinstallare la versione precedente; con i quattro secret
+`HOTGIRL_KEYSTORE_BASE64`, `HOTGIRL_KEYSTORE_PASSWORD`, `HOTGIRL_KEY_ALIAS` e
+`HOTGIRL_KEY_PASSWORD` viene firmato con la tua chiave e si aggiorna sopra la
+precedente.
